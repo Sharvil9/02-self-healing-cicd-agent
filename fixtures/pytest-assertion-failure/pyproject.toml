@@ -1,0 +1,15 @@
+[project]
+name = "intentional-pytest-assertion-failure"
+version = "0.0.1"
+description = "Controlled intentionally red fixture for Project 02"
+requires-python = ">=3.12"
+
+[dependency-groups]
+dev = [
+  "pytest>=9.0,<10",
+]
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers"]
+pythonpath = ["src"]
+testpaths = ["tests"]
