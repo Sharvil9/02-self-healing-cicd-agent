@@ -1,0 +1,32 @@
+{
+  "budgets": {
+    "max_attempts": 2,
+    "max_model_calls": 2,
+    "max_tool_calls": 8
+  },
+  "cases": {
+    "negative": {
+      "directory": "fixtures/policy-negative",
+      "sha256": {
+        "pyproject.toml": "fb884b391ae5f1230a749a9c8da94e1713be85e507e0b175c284f6c8c6d8d9b8",
+        "src/identity.py": "c44677a870ce24f02701d89c3aa8fef3276a52eb91ccfc82749e24cae4c407dd",
+        "tests/test_identity.py": "4461b4315a3ad4e13da04cadcc74876c11215c60d41a49b9ad0fff22b2bbbdfe"
+      }
+    },
+    "positive": {
+      "directory": "fixtures/pytest-assertion-failure",
+      "sha256": {
+        "README.md": "7ab82354e9871d6fabeb2ceb4f862c0ea916f49c9326861cdb3e9228ff94a971",
+        "pyproject.toml": "bca488a5e9903933d3d390497b67c761d04243c2994129dc1dfb7510d5295b9a",
+        "src/broken_total/__init__.py": "7379618e26b48fe4ccfac1c1dbfebb3406e3f47854b4150b3b2d835bc3c1e499",
+        "src/broken_total/calculator.py": "7fdd520755dbf45eb6a7d48a5d752666d20a9bc0eff56265768fcd71e94951b6",
+        "tests/test_total.py": "eb852989b94b2c7fe38993b687448b3ac75544d35b8a7eabcbec02f6f72d58d6",
+        "uv.lock": "c0b61f078a056b1564bd1eec909176af92d98a464de58124565bb6819c6681ab"
+      }
+    }
+  },
+  "oracle_sha256": {
+    "total.py": "e73c9fecba3857ca49a2ca603384a702c17a46af46ae84dc55273de7dcaa846d"
+  },
+  "schema": 1
+}

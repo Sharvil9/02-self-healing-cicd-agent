@@ -1,0 +1,183 @@
+"""One bounded local repair cycle; every code execution goes to the validator."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+from .contracts import FailureEvidence, PatchCandidate
+from .isolation import SandboxSpec, ValidationRequest
+from .model import ModelError
+from .patches import PatchRejected, apply_repair_candidate
+from .sandbox import DockerValidator
+from .state import RepairBudget, RepairBudgetExceeded, RepairRun, RepairState
+from .workspace import hashes, read_snapshot, write_snapshot
+
+PYTEST = ("python", "-m", "pytest", "-q", "-p", "no:cacheprovider")
+
+
+def repair_repository(
+    repository: Path,
+    model,
+    *,
+    image: str = "self-healing-ci-validator:m02",
+    budget: RepairBudget | None = None,
+    oracle: str | None = None,
+    validator_factory=DockerValidator,
+    spec: SandboxSpec | None = None,
+) -> dict:
+    """Return evidence; never write to the original repository or retry transport failures."""
+    started = time.monotonic()
+    run = RepairRun("local-evaluation", budget or RepairBudget())
+    report: dict = {
+        "schema": 1,
+        "model": model.model,
+        "attempts": [],
+        "inference": [],
+        "rejected_proposals": [],
+    }
+    original = read_snapshot(repository)
+    report["original_sha256"] = hashes(original)
+    revision = hashlib.sha256(json.dumps(hashes(original), sort_keys=True).encode()).hexdigest()
+    commands = (PYTEST,)
+    sentinel = PatchCandidate("baseline (no patch)", (), "capture failure", "controller")
+    spec = spec or SandboxSpec(
+        wall_timeout_seconds=20,
+        cpu_timeout_seconds=10,
+        memory_limit_mb=256,
+        max_output_bytes=32_768,
+    )
+
+    def validate(snapshot, candidate, selected_commands):
+        run.consume_tool_call()
+        return validator_factory(snapshot, image=image).validate(
+            ValidationRequest(revision, candidate, selected_commands, spec)
+        )
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="self-healing-ci-") as temporary:
+            root = Path(temporary)
+            run.consume_tool_call()
+            baseline = root / "baseline"
+            write_snapshot(original, baseline)
+            failure = validate(baseline, sentinel, commands)
+            report["baseline"] = asdict(failure)
+            if (
+                failure.passed
+                or failure.exit_code != 1
+                or failure.timed_out
+                or failure.output_limited
+            ):
+                run.transition(RepairState.BLOCKED, "baseline must be an ordinary pytest failure")
+            else:
+                run.transition(RepairState.TRIAGED, "isolated baseline failure captured")
+            feedback = ""
+            # Raw target files are data only. Exclude README solution clues and oracle.
+            sources = {
+                name: data.decode("utf-8")
+                for name, data in original.items()
+                if name.endswith(".py") and name.startswith(("src/", "tests/"))
+            }
+            evidence = FailureEvidence(
+                "local-evaluation",
+                repository.name,
+                revision,
+                None,
+                "python -m pytest -q",
+                (failure.stdout + failure.stderr)[-16_000:] or "pytest exited 1",
+            )
+            while not run.is_terminal:
+                if run.attempts_used >= run.budget.max_attempts:
+                    run.transition(RepairState.EXHAUSTED, "repair attempt budget exhausted")
+                    break
+                run.consume_model_call()
+                response = model.repair(evidence, sources, feedback=feedback)
+                report["inference"].append(asdict(response))
+                if response.refusal is not None:
+                    run.transition(RepairState.REJECTED, response.refusal)
+                    break
+                candidate = response.candidate
+                if candidate is None:
+                    raise ValueError("model returned neither candidate nor refusal")
+                run.consume_tool_call()
+                workspace = root / f"attempt-{run.model_calls_used}"
+                write_snapshot(original, workspace)
+                try:
+                    apply_repair_candidate(workspace, candidate)
+                except PatchRejected as error:
+                    report["rejected_proposals"].append(
+                        {
+                            "candidate": asdict(candidate),
+                            "reason": str(error),
+                        }
+                    )
+                    feedback = (
+                        "Previous proposed patch was rejected before execution: "
+                        + str(error)
+                        + "\nReturn a replacement against the original source context. "
+                        "Return exactly one edits item with path, expected, and replacement."
+                    )[-16_000:]
+                    continue
+                after = hashes(read_snapshot(workspace))
+                changed = {name for name in after if after[name] != report["original_sha256"][name]}
+                if changed != set(candidate.changed_paths):
+                    raise PatchRejected("actual modified files differ from declared paths")
+                run.transition(RepairState.CANDIDATE_READY, "strict patch application passed")
+                run.start_attempt()
+                validation = validate(workspace, candidate, commands)
+                entry = {
+                    "candidate": asdict(candidate),
+                    "validation": asdict(validation),
+                    "candidate_sha256": after,
+                }
+                report["attempts"].append(entry)
+                if validation.timed_out or validation.output_limited:
+                    run.transition(RepairState.BLOCKED, "validator resource limit exceeded")
+                    break
+                if validation.passed and oracle:
+                    # Separate process; oracle never enters model feedback or source context.
+                    oracle_result = validate(workspace, candidate, (("python", "-c", oracle),))
+                    entry["oracle"] = asdict(oracle_result)
+                    if not oracle_result.passed:
+                        run.transition(RepairState.REJECTED, "withheld behavioral oracle failed")
+                        break
+                if validation.passed:
+                    run.transition(RepairState.VERIFIED, "isolated verification and oracle passed")
+                else:
+                    feedback = (
+                        "Previous proposed patch:\n"
+                        + candidate.patch
+                        + "\nActual isolated verification:\n"
+                        + validation.stdout
+                        + validation.stderr
+                        + "\nPropose a replacement against the original source context."
+                    )[-16_000:]
+                    run.transition(RepairState.TRIAGED, "isolated validation still fails")
+    except RepairBudgetExceeded as error:
+        report["error"] = str(error)
+    except (ModelError, PatchRejected, ValueError, OSError, RuntimeError) as error:
+        report["error"] = f"{type(error).__name__}: {error}"
+        if isinstance(error, ModelError):
+            report["malformed_model_response"] = error.raw_response
+            report["failed_model_request"] = error.request_json
+        if not run.is_terminal:
+            target = (
+                RepairState.REJECTED if isinstance(error, PatchRejected) else RepairState.BLOCKED
+            )
+            run.transition(target, str(error) or type(error).__name__)
+    report["original_preserved"] = hashes(read_snapshot(repository)) == report["original_sha256"]
+    if not report["original_preserved"]:
+        raise RuntimeError("original repository changed during evaluation")
+    report["outcome"] = run.state.value
+    report["counters"] = {
+        "attempts": run.attempts_used,
+        "model_calls": run.model_calls_used,
+        "tool_calls": run.tool_calls_used,
+    }
+    report["history"] = [asdict(item) for item in run.history]
+    report["duration_seconds"] = time.monotonic() - started
+    return report

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "self-healing-ci-agent"
 version = "0.1.0"
-description = "Security-conscious foundation for a self-healing Python CI agent"
+description = "Security-conscious bounded local repair loop for controlled Python CI fixtures"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []

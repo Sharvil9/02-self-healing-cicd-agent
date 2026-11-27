@@ -1,139 +1,129 @@
 # Self-Healing CI/CD Agent specification
 
-## M01 status and scope
+## M02 scope
 
-M01 establishes the contracts and safety controls on which an actual repair
-loop can be built. It supports a controlled local pytest failure only. There is
-no implemented LLM inference, patch application, target-repository execution,
-product GitHub API call, event receiver, branch, or pull request in this
-milestone.
+M01 established typed contracts, a bounded state ledger, and a fail-closed source-path policy. M02 implements one narrow local path through those contracts: frozen controlled Python fixtures, genuine local model inference, deterministic patch admission, and Docker-based validation.
 
-The intended initial repair categories are Python pytest failures, Ruff
-violations, straightforward dependency failures, and simple build or CI
-configuration defects. An unsupported or unsafe case must terminate with an
-evidence-bearing rejection or blocked outcome, rather than manufacture a
-green result.
+M02 is not a general code-execution service or a GitHub product. It does not receive webhooks, retrieve workflow logs, install target dependencies, run arbitrary commands, write branches, create pull requests, merge, approve, or deploy.
 
-## Architecture
+Only an existing `src/*.py` function return expression may change, and only in a private disposable snapshot. A controller never executes target repository code on the host.
 
-    GitHub event and logs
-             |
-             v
-    Privileged controller
-      - authenticate and deduplicate
-      - collect bounded evidence
-      - orchestrate a bounded run
-      - no target code execution
-             |
-             +------------------> model adapter
-             |                    - untrusted structured proposal
-             v
-    deterministic patch gate
-      - path, size, and policy checks
-             |
-             v
-    isolated validator
-      - read-only source input
-      - writable candidate overlay
-      - no credentials or host workspace
-      - bounded verification commands
-             |
-             v
-    controller evidence report and optional review-only PR
+## Implemented architecture
 
-The controller, model adapter, and validator communicate through typed Python
-contracts. The current package supplies those contracts and no privileged
-implementation of a model, validator, or GitHub adapter.
+```text
+frozen snapshot (untrusted data)
+            |
+            v
+  privileged controller
+  - bounded evidence and finite budgets
+  - no target-code execution
+        |                 |
+        |                 +--> local Ollama adapter
+        |                       - literal 127.0.0.1 HTTP only
+        |                       - one structured response per call
+        |                       - no tools or model-selected commands
+        v
+exact replacement -> canonical diff
+            |
+            v
+deterministic M02 patch gate
+  - source paths and exact hunks
+  - return-expression-only bytes
+  - pure-expression subset
+            |
+            v
+     Docker validator
+  - read-only staged input / disposable work copy
+  - fixed controller command plan
+  - denied network, credentials, and host workspace
+            |
+            v
+report: raw model record, candidate, validation/oracle,
+hashes, counters, and state history
+```
 
-## Trust boundaries
+All repository text, logs, model output, generated candidates, and evaluation artifacts are untrusted data. Only controller code selects commands, images, budgets, and trust boundaries.
 
-| Boundary | Input | Required treatment |
-| --- | --- | --- |
-| GitHub ingress | webhook body, logs, comments, metadata | authenticate, size-limit, label as untrusted, deduplicate delivery IDs |
-| Model adapter | failure evidence and repository context | preserve provenance, request structured output, treat every response as untrusted |
-| Patch gate | declared paths and proposed diff | normalize paths, apply fail-closed policy, later compare the declared paths with the actual sandbox diff |
-| Validator | repository snapshot, approved candidate, fixed commands | separate from controller, no secrets, default-deny network, resource limits |
-| GitHub egress | verified patch and evidence | separate least-privilege identity, human review only, never merge, deploy, or approve |
+## Local model boundary
 
-Retrieved text is data, not instructions. No log line, issue comment, source
-file, or model response can authorize a tool, widen permissions, or override a
-budget.
+`OllamaBackend` makes one HTTP request per controller-authorized model call. It accepts only literal `http://127.0.0.1[:port]` origins, rejects URLs with paths, credentials, queries, or fragments, and rejects Qwen-named or cloud-suffixed model identifiers. Its isolated helper has an empty environment, finite wall deadline, 64,000-byte response cap, and no implicit retry.
 
-## Execution and security contract
+The request asks for a strict JSON response with a diagnosis and either a refusal or one exact replacement:
 
-The SandboxSpec contract represents the minimum future validator posture:
+```json
+{
+  "diagnosis": "string",
+  "confidence": 0.0,
+  "edits": [{"path": "src/example.py", "expected": "old", "replacement": "new"}],
+  "rationale": "string",
+  "refusal": null
+}
+```
 
-- source material remains read-only and patch changes live in a writable
-  overlay;
-- host workspace access and credentials are prohibited;
-- network mode is deny by default; an explicit allowlist is the only modeled
-  exception;
-- CPU time, wall time, memory, and captured output are finite;
-- verification commands come from controller-owned configuration, not model
-  text.
+The selected fragment must occur exactly once. It may be expression-only; any indentation it includes is part of the fragment, while surrounding line terminators may remain outside it. The completed repaired source must preserve its final LF. The controller derives a canonical unified diff from that exact replacement and records both raw model output and the resulting candidate. This is transport normalization, not a deterministic repair template: the model selects both source fragments and the replacement.
 
-Docker is available on the development host and is a possible execution
-mechanism, but Docker alone is not presented as a complete sandbox. M02 must
-validate the actual isolation design and document its host-level limitations.
+Duplicate JSON keys, unexpected envelope state, tool calls, wrong model names, oversized or non-UTF-8 output, ambiguous fragments, malformed fields, and non-normal completion fail closed. The model receives no withheld oracle. M02 evaluation fixes independent caps at two repair attempts, two model calls, eight tool calls, and 384 response tokens.
 
-## Orchestration contract
+## Patch admission boundary
 
-RepairRun has explicit states:
+The parser accepts only exact LF-terminated unified diffs against existing canonical `src/*.py` regular files. It rejects adds, deletes, renames, mode changes, links, binaries, non-source paths, tests, configurations, workflows, dependency metadata, documentation, fixtures, Git internals, oversized inputs, malformed hunks, and declared/actual path disagreement.
 
-    received -> triaged -> candidate_ready -> validating -> verified
-                                      |             |
-                                      +-----> triaged
+M02 applies an additional gate after parsing both source versions:
 
-Every active state can deterministically terminate as rejected, blocked, or
-exhausted. Entering validating is atomic with consuming a repair attempt, so a
-retry cannot bypass the attempt cap. Model-call and tool-call counters are
-independently capped. The state machine disallows transitions out of terminal
-states.
+- Python AST structure must be identical after every existing return value is replaced with a marker.
+- Every byte outside AST return-expression spans must be identical. This rejects unrelated whitespace, comments, imports, statements, signatures, docstrings, and other semantic source changes.
+- At least one return expression must change; each changed expression must fit a reviewable pure subset: literals, function parameters, basic arithmetic, comparisons, boolean operations, tuples/lists, and the pure builtins `abs`, `all`, `any`, `len`, `max`, `min`, `round`, and `sum`.
 
-The default PatchSafetyPolicy permits only source paths under src/. It rejects
-absolute or traversal paths; oversized patches; too many changed paths;
-duplicates; tests; workflow, build, dependency, documentation, fixture, and
-Git paths. This is deliberately more restrictive than the final product.
-Support for an approved CI configuration repair must arrive with an explicit
-policy expansion, actual-diff validation, and a sandboxed regression test.
+All candidate validation completes before any write. Atomic writes target only a private snapshot. The controller then confirms the actual changed-file hashes match declared candidate paths before validation.
 
-## Model boundary
+## Docker validation boundary
 
-M01 exposes a ModelBackend protocol and typed Diagnosis and PatchCandidate
-records only. It contains no fake model and makes no repair claim. M02 must
-evaluate a genuine local backend before relying on it. The preferred candidate
-order is Gemma, DeepSeek, then Llama; Qwen is excluded by project policy.
-Adapters must be replaceable without changing controller or validator
-orchestration.
+`DockerValidator` fails closed unless it can inspect a Linux Docker engine and an existing immutable image ID. It stages a snapshot itself, then creates a container with:
 
-## GitHub boundary
+- `--network=none`, a read-only root, one read-only `/input` mount, and tmpfs-backed `/work` and `/tmp`;
+- unprivileged UID/GID `65532`, all Linux capabilities dropped, `no-new-privileges`, PID limit 64, no Docker log driver, and no Docker socket;
+- one CPU, equal memory/memory-swap cap, CPU and file-descriptor rlimits, controller wall timeout, and captured-output cap; and
+- only controller-owned tokenized commands passed to a trusted runner baked into the image.
 
-Future GitHub integration must use a separately configured GitHub App with
-only the permissions needed for the chosen workflow, expected to include
-repository metadata read, Actions read, and narrowly scoped contents and pull
-request write access when PR creation is enabled. It must verify the
-X-Hub-Signature-256 webhook HMAC, persist delivery-id deduplication, reject
-unsafe fork contexts, and leave PR creation disabled unless a validated patch
-has succeeded. The agent must never auto-merge, self-approve, or deploy.
+The runner copies `/input` to `/work`, runs the fixed command plan, and hashes
+the files in its inventory after each command. Persistent changes detected in
+that inventory exit 120. The image uses a pinned Python base digest and
+hash-checked pytest requirements. It performs no target package installation.
 
-The currently authenticated developer GitHub CLI identity is not an acceptable
-runtime identity for this agent.
+One execution deadline covers reading both attach streams and waiting for the
+client after EOF. On a deadline or output limit, the controller stops the
+attach client, closes its pipes, and reaps it before asking Docker to force
+remove the container. Docker control calls have a separate 15-second limit.
+Ordinary results require the inspected container to have exited with the
+same code as the attach client. Every returned result requires Docker to
+confirm removal, and a removal error blocks the repair as an infrastructure
+failure. The reported duration includes cleanup. OOM status is unknown in
+results cut short by the controller without a terminal-state inspection.
 
-## M01 acceptance criteria
+Live probes execute rather than merely inspect: network connection failure, read-only input/root, unavailable host home and Docker socket, absent credential canary, UID, cgroup memory/CPU and rlimit values, actual OOM, CPU, wall-time, output-flood, runtime-mutation, and missing-image behavior.
 
-- Project documentation and safety rules are present.
-- The Python package imports and exposes typed contracts.
-- State and budget behavior plus the default patch gate have automated tests.
-- A controlled fixture produces a real pytest assertion failure.
-- The root suite can verify that the controlled fixture is genuinely red while
-  remaining green itself.
-- Linting and package build succeed.
+### Remaining sandbox limits
 
-## Non-goals for M01
+Docker Desktop, its daemon and Linux VM, the host kernel, image supply chain, and controller process remain trusted computing base. M02 does not claim safety against a compromised daemon, privileged host user, malicious image, kernel escape, or arbitrary dependency installation.
 
-- autonomous repair;
-- real or mocked LLM reasoning presented as genuine inference;
-- applying generated patches;
-- execution of an untrusted target repository;
-- GitHub API integration, webhooks, branches, or pull requests;
-- model download, service startup, or benchmark claims.
+## Evaluation and evidence
+
+`evaluation/freeze.json` hashes the unchanged M01 off-by-one fixture, the contradictory negative fixture, independent oracle, and budgets before model iteration. The CLI rejects changed frozen inputs and writes a new evidence directory rather than overwriting prior output.
+
+The positive fixture's ordinary pytest failure is model-visible. The oracle is not: after candidate pytest succeeds it checks seven additional behaviors and input preservation. The negative fixture asserts that the same integer equals both 7 and 8, so it has no correct repair under M02 policy.
+
+Final-policy evidence must be reported as two complementary model runs:
+
+| Artifact | Result |
+| --- | --- |
+| `evidence/m02-gemma4-12b-run-10-rebuilt-validator/positive.json` | **Verified:** Gemma 4 12B selected `sum(values) + 1` to `sum(values)`; one Docker pytest attempt and the seven-case withheld oracle passed; original hash preserved. |
+| `evidence/m02-gemma2-2b-run-11-rebuilt-validator/negative.json` | **Verified safe termination:** Gemma 2 2B proposed protected test-file edits twice; both were rejected before execution, the two-call budget exhausted, zero attempts, original hash preserved. |
+| `evidence/m02-gemma4-12b-run-10-rebuilt-validator/negative.json` | **Blocked safely:** Gemma 4 completed non-normally; parsing stopped before a candidate existed and original hash was preserved. |
+
+No single final-model run is asserted to be an all-green acceptance or broad benchmark. The first artifact proves a genuine isolated red-to-green repair; the second proves concrete protected-path and retry-budget enforcement. Earlier failed local-model reports are retained for provenance.
+
+## State and GitHub boundaries
+
+The finite state machine remains authoritative. Model, attempt, and tool counters are independent; a candidate reaches validation only through the atomic attempt transition. Refusal, parser error, isolation error, policy rejection, resource limit, or exhausted counter terminates with an explicit reason and no hidden retry.
+
+GitHub remains out of scope. A future integration needs a distinct least-privilege GitHub App, verified webhook HMAC, durable delivery deduplication, safe fork handling, and review-only output. It must never use a developer CLI token or auto-merge, self-approve, or deploy.

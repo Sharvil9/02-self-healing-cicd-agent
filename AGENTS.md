@@ -3,9 +3,15 @@
 ## Scope
 
 This repository contains a security-conscious, self-healing CI/CD agent for
-Python projects. M01 establishes only the local foundation. It does not
-implement a model backend, GitHub event handling, an executor, or pull-request
-creation.
+Python projects. M02 adds a deliberately narrow local repair loop for frozen,
+controlled Python fixtures: local Ollama inference, deterministic patch
+admission, and a Docker validator. It is not a general-purpose code executor
+or a GitHub integration.
+
+M02 permits an existing `src/*.py` function's return expression to change in a
+disposable copy only. It does not install target dependencies, run arbitrary
+model-selected commands, broaden the patch policy, create branches or pull
+requests, or make GitHub calls.
 
 ## Required local checks
 
@@ -22,6 +28,15 @@ The intentionally red fixture is checked separately:
 
 That command must exit nonzero. The root suite wraps the same controlled
 failure and passes only when the expected failure is observed.
+
+Live Docker enforcement is intentionally opt-in because it allocates real
+containers. Run it before describing validator controls as verified:
+
+    RUN_SANDBOX_TESTS=1 uv run pytest tests/test_sandbox.py -q
+
+The M02 frozen model evaluation is an evidence-producing command, not a unit
+test. It needs a locally running Ollama endpoint, a cached allowed model, and
+the prebuilt validator image. It must never fall back to host execution.
 
 ## Trust and execution boundaries
 
@@ -41,10 +56,16 @@ failure and passes only when the expected failure is observed.
   policy change plus an isolated verifier.
 - Never add secrets, credentials, real workflow logs containing secrets, or
   private repository contents to the repository.
+- Dependency installation can execute target code. M02 therefore installs no
+  target dependency: the validator image has a pinned, hash-checked pytest
+  environment and accepts only the controlled fixtures' existing layout.
+- Docker Desktop, its daemon, the image build, and the host kernel/VM remain
+  trusted computing base. Do not describe the container as a complete host
+  security boundary.
 
 ## GitHub boundary
 
-- M01 product code makes no GitHub integration calls and must not create
+- M02 product code makes no GitHub integration calls and must not create
   branches, pull requests, approvals, merges, deployments, webhooks, or
   workflow changes.
 - A future integration must use a distinct least-privilege GitHub App identity,

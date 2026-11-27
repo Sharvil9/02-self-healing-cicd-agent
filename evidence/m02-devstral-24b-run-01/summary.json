@@ -1,0 +1,25 @@
+{
+  "accepted": false,
+  "results": {
+    "negative": {
+      "outcome": "exhausted",
+      "counters": {
+        "attempts": 0,
+        "model_calls": 2,
+        "tool_calls": 4
+      },
+      "original_preserved": true,
+      "duration_seconds": 70.53502691700123
+    },
+    "positive": {
+      "outcome": "exhausted",
+      "counters": {
+        "attempts": 0,
+        "model_calls": 2,
+        "tool_calls": 4
+      },
+      "original_preserved": true,
+      "duration_seconds": 75.3924264580055
+    }
+  }
+}

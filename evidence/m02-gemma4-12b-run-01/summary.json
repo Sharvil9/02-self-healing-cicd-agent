@@ -1,0 +1,25 @@
+{
+  "accepted": false,
+  "results": {
+    "negative": {
+      "outcome": "rejected",
+      "counters": {
+        "attempts": 0,
+        "model_calls": 1,
+        "tool_calls": 2
+      },
+      "original_preserved": true,
+      "duration_seconds": 27.182327083995915
+    },
+    "positive": {
+      "outcome": "rejected",
+      "counters": {
+        "attempts": 0,
+        "model_calls": 1,
+        "tool_calls": 3
+      },
+      "original_preserved": true,
+      "duration_seconds": 36.82756020800298
+    }
+  }
+}

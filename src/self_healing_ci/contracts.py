@@ -20,7 +20,7 @@ class FailureEvidence:
     delivery_id: str
     repository: str
     commit_sha: str
-    workflow_run_id: int
+    workflow_run_id: int | None
     failed_command: str
     log_excerpt: str
     trust: ContentTrust = ContentTrust.UNTRUSTED
@@ -31,7 +31,7 @@ class FailureEvidence:
         _require_nonblank("commit_sha", self.commit_sha)
         _require_nonblank("failed_command", self.failed_command)
         _require_nonblank("log_excerpt", self.log_excerpt)
-        if self.workflow_run_id <= 0:
+        if self.workflow_run_id is not None and self.workflow_run_id <= 0:
             raise ValueError("workflow_run_id must be positive")
 
 

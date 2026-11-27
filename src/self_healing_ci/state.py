@@ -29,7 +29,7 @@ TERMINAL_STATES: Final = frozenset(
 
 LEGAL_TRANSITIONS: Final = {
     RepairState.RECEIVED: frozenset(
-        {RepairState.TRIAGED, RepairState.BLOCKED, RepairState.EXHAUSTED}
+        {RepairState.TRIAGED, RepairState.REJECTED, RepairState.BLOCKED, RepairState.EXHAUSTED}
     ),
     RepairState.TRIAGED: frozenset(
         {
@@ -141,6 +141,8 @@ class RepairRun:
 
         if self.state is not RepairState.CANDIDATE_READY:
             raise StateTransitionError("attempts can start only from candidate_ready")
+        if not reason.strip():
+            raise StateTransitionError("transition reason must not be blank")
         self._consume("attempts_used", self.budget.max_attempts, "repair attempt")
         return self._transition(RepairState.VALIDATING, reason)
 

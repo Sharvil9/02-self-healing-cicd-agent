@@ -84,7 +84,13 @@ class ValidationResult:
     stdout: str
     stderr: str
     duration_seconds: float
+    timed_out: bool = False
+    output_limited: bool = False
+    metadata: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.duration_seconds < 0:
             raise ValueError("duration_seconds must not be negative")
+        expected_passed = self.exit_code == 0 and not self.timed_out and not self.output_limited
+        if self.passed != expected_passed:
+            raise ValueError("passed must match exit code and resource-limit outcome")

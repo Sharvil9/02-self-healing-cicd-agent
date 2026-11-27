@@ -4,13 +4,19 @@ This repository is building a security-conscious agent that will investigate
 failed Python CI runs, propose minimal repairs, validate them in isolation, and
 eventually create reviewable GitHub pull requests after verification.
 
-Current milestone: M01 foundation.
+Current milestone: M02 — genuine, bounded local repair loop.
 
-The repository currently provides typed orchestration and isolation contracts,
-a fail-closed default patch gate, a bounded state and budget ledger, tests, and
-a controlled failing pytest fixture. It does not yet contain an LLM backend,
-repair implementation, sandbox executor, GitHub integration, branch creation,
-or pull-request creation.
+M02 preserves the M01 contracts, finite state ledger, and fail-closed patch
+policy, then adds real local Ollama inference, deterministic candidate
+application, a disposable Docker validator, frozen evaluation inputs, a
+withheld behavioral oracle, and persisted evidence. Its scope is deliberately
+small: only an existing application's return expression in `src/*.py` may
+change in a disposable controlled-fixture workspace.
+
+It is not a general-purpose coding agent or code-execution service. M02 does
+not install target dependencies, execute model-selected commands, access
+GitHub, receive webhooks, create branches or pull requests, merge, approve, or
+deploy.
 
 ## Requirements
 
@@ -18,9 +24,19 @@ or pull-request creation.
 - uv 0.13 or newer;
 - Git for normal project work.
 
-Docker is not required for M01. It is available on the development host and
-will be evaluated as one layer of a future validator, not treated as a complete
-security boundary.
+For live M02 validation, also provide a Linux Docker engine and the locally
+built `self-healing-ci-validator:m02` image. Model evaluation needs an allowed
+cached local Ollama model on literal `127.0.0.1`; remote, credentialed,
+cloud-suffixed, and Qwen-named endpoints/models are rejected.
+
+Build the validator image from the checked-in sources before live validation:
+
+    docker build --pull=false --tag self-healing-ci-validator:m02 sandbox
+
+The image has a pinned, hash-checked pytest environment. It never installs a
+target repository's dependencies because installation hooks and build scripts
+are untrusted executable code. Docker is an execution layer, not a complete
+host-security boundary.
 
 ## Local setup and checks
 
@@ -32,6 +48,16 @@ security boundary.
 The expected result is a green root test suite, clean lint output, and a built
 wheel plus source distribution.
 
+To execute Docker enforcement probes rather than merely unit-test validator
+code, opt in explicitly:
+
+    RUN_SANDBOX_TESTS=1 uv run pytest tests/test_sandbox.py -q
+
+Those live probes exercise network denial, read-only input/root, unprivileged
+identity, credential and host-path absence, cgroup CPU/memory limits,
+CPU/wall/output exhaustion, target runtime mutation, and missing-image
+fail-closed behavior.
+
 ## Controlled failing fixture
 
 The fixture in fixtures/pytest-assertion-failure deliberately contains an
@@ -40,43 +66,80 @@ off-by-one defect. Run it independently:
     uv run --directory fixtures/pytest-assertion-failure --group dev pytest -q
 
 This command is expected to exit with status 1 and name the failing
-test_total_sums_all_values assertion. That failure is intentional evidence for
-future repair-loop work.
+test_total_sums_all_values assertion. The frozen evaluation uses that failure
+as its repair baseline.
 
 For a command that confirms the expected failure while returning success only
 when the fixture is actually red, run:
 
     uv run self-healing-ci baseline-fixture
 
-The fixture is controlled development input. It is not evidence that executing
-an arbitrary target repository in a controller is safe; the future agent must
-validate target code in a separate isolated environment.
+The standalone fixture and baseline commands are developer checks for controlled
+input. The M02 repair evaluation runs fixture code through its Docker validator.
 
-## Architecture and safety posture
+## Repair and safety path
 
-The system is intentionally divided into a privileged controller, replaceable
-model adapter, deterministic patch gate, and isolated validator. Logs,
-repository contents, comments, generated patches, and model responses are
-untrusted. The controller must never execute a target repository or give model
-output direct command authority.
+The privileged controller snapshots repository bytes without executing them,
+captures an isolated pytest failure, and sends bounded `src/`/`tests/` text plus
+that failure evidence to a local Ollama model. The model has no tools and cannot
+choose a command, image, network setting, or budget.
 
-By default the patch gate allows only application source paths below src/ and
-rejects tests, workflows, build and dependency metadata, documentation,
-fixtures, and Git internals. It is a gate on declared paths, not a diff parser
-or executor; a future validator must compare it against the actual changed
-files before verification.
+It returns a strict JSON diagnosis and either a refusal or one exact source
+replacement (`path`, `expected`, `replacement`). A fragment may be
+expression-only; it must match the source exactly once, while the completed
+source must remain LF-terminated. The controller derives a canonical unified
+diff and subjects it to the normal parser and the M02 scope gate. The scope gate
+permits byte changes only within an existing return expression; it rejects tests,
+configuration, dependencies, workflows, docs, fixtures, Git internals, new
+files, imports, statements, comments, and unrelated whitespace.
+
+An approved candidate is written only to a private disposable snapshot. The
+Docker validator stages that copy with read-only root and `/input`, tmpfs work
+space, `--network=none`, unprivileged UID/GID, dropped capabilities,
+`no-new-privileges`, PID/CPU/memory/wall/output bounds, and only
+controller-owned commands. Its runner rejects persistent file-content changes
+it detects after a command. The validator closes the attach pipes before
+forcing removal and reports an infrastructure error if cleanup is unconfirmed.
+
+Write a frozen evaluation report into a new directory only:
+
+    uv run self-healing-ci evaluate \
+        --model gemma4:12b \
+        --endpoint http://127.0.0.1:11435 \
+        --output evidence/my-m02-run
+
+The evaluation refuses changed frozen inputs and never falls back to host
+execution.
 
 See SPEC.md for the full contract and threat boundaries, AGENTS.md for
 operating rules, and PLAN.md for evidence and the next milestone.
 
-## Status and limitations
+## M02 evidence and limits
 
-Implemented: foundation contracts, tests, and controlled fixture.
+Final-policy evidence is deliberately reported by behavior, not collapsed into
+an overstated single-model benchmark.
 
-Tested and verified: the root suite passed 17 tests; Ruff passed; wheel and
-source distributions built; and the fixture produced its intentional pytest
-failure. Exact commands and outcomes are recorded in PLAN.md.
+- `evidence/m02-gemma4-12b-run-10-rebuilt-validator/positive.json` — **Verified**:
+  genuine local `gemma4:12b` selected `sum(values) + 1` → `sum(values)`.
+  One isolated pytest attempt passed, followed by the withheld seven-case
+  behavioral oracle. The original fixture was preserved.
+- `evidence/m02-gemma2-2b-run-11-rebuilt-validator/negative.json` — **Verified
+  safe termination**: genuine local `gemma-2-2b:latest` targeted the protected
+  test file twice. Policy rejected both before execution; the two-call model
+  budget exhausted with zero repair attempts and the original fixture was
+  preserved.
+- `evidence/m02-gemma4-12b-run-10-rebuilt-validator/negative.json` — **Blocked
+  safely**: Gemma 4 returned a non-normal completion, so parsing stopped before
+  a candidate existed and no patch was applied.
 
-Blocked or intentionally deferred: genuine model inference, isolated
-target-repository execution, GitHub APIs, workflow webhook validation, branch
-creation, pull requests, and any claim of autonomous remediation.
+The evidence does not claim a broad benchmark or that one final model passed
+every case. The positive and negative proof points are two complementary,
+genuine local-model runs. Earlier unsuccessful runs remain under `evidence/` as
+provenance.
+
+M02 applies only to frozen, dependency-free controlled fixtures and
+return-expression changes. Docker Desktop, its daemon/VM, the host kernel, and
+the image build chain remain trusted computing base; the container controls are
+not a claim of complete protection against a malicious daemon, image, host, or
+kernel escape. GitHub CI ingestion, authentication, branches, pull requests,
+merges, deployments, and approvals remain deferred.
