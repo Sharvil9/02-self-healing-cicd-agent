@@ -1,11 +1,14 @@
-"""Replaceable interfaces; concrete adapters are intentionally absent in M01."""
+"""Interfaces at the model, validator and GitHub boundaries."""
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .contracts import Diagnosis, FailureEvidence, PatchCandidate
 from .isolation import ValidationRequest, ValidationResult
+
+if TYPE_CHECKING:
+    from .github_gateway import GitHubFailure
 
 
 class ModelBackend(Protocol):
@@ -23,12 +26,6 @@ class IsolatedValidator(Protocol):
 
 
 class GitHubGateway(Protocol):
-    """Future GitHub boundary, intentionally unimplemented in M01."""
+    """Read an authorized, immutable GitHub Actions failure snapshot."""
 
-    def retrieve_workflow_failure(self, delivery_id: str) -> FailureEvidence: ...
-
-    def create_reviewable_pull_request(
-        self,
-        candidate: PatchCandidate,
-        validation: ValidationResult,
-    ) -> str: ...
+    def retrieve_workflow_failure(self, repository: str, run_id: int) -> GitHubFailure: ...

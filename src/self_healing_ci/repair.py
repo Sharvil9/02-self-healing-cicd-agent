@@ -6,9 +6,10 @@ import hashlib
 import json
 import tempfile
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
+from .ci_logs import pytest_failure_count, pytest_failure_counts, pytest_pass_count
 from .contracts import FailureEvidence, PatchCandidate
 from .isolation import SandboxSpec, ValidationRequest
 from .model import ModelError
@@ -18,6 +19,16 @@ from .state import RepairBudget, RepairBudgetExceeded, RepairRun, RepairState
 from .workspace import hashes, read_snapshot, write_snapshot
 
 PYTEST = ("python", "-m", "pytest", "-q", "-p", "no:cacheprovider")
+# Import the image's pytest before allowing imports from the staged source.
+CI_PYTEST = (
+    "python",
+    "-I",
+    "-B",
+    "-c",
+    "import sys, pytest; sys.path.append('/work/src'); "
+    "raise SystemExit(pytest.main(['-q', '-p', 'no:cacheprovider', "
+    "'--rootdir=/work', '--import-mode=importlib', 'tests']))",
+)
 RETRY_GUIDANCE = (
     "\nIf a safe repair exists, propose one replacement against the original source context. "
     "If no safe repair exists, return edits=[] and a nonempty refusal explaining why."
@@ -33,10 +44,20 @@ def repair_repository(
     oracle: str | None = None,
     validator_factory=DockerValidator,
     spec: SandboxSpec | None = None,
+    ci_failure: FailureEvidence | None = None,
+    expected_failed_count: int | None = None,
 ) -> dict:
     """Return evidence; never write to the original repository or retry transport failures."""
+    if ci_failure is not None and (
+        ci_failure.workflow_run_id is None
+        or type(expected_failed_count) is not int
+        or expected_failed_count <= 0
+    ):
+        raise ValueError("GitHub repair requires a verified run and ordinary pytest failure count")
     started = time.monotonic()
-    run = RepairRun("local-evaluation", budget or RepairBudget())
+    run = RepairRun(
+        ci_failure.delivery_id if ci_failure else "local-evaluation", budget or RepairBudget()
+    )
     report: dict = {
         "schema": 1,
         "model": model.model,
@@ -46,8 +67,11 @@ def repair_repository(
     }
     original = read_snapshot(repository)
     report["original_sha256"] = hashes(original)
-    revision = hashlib.sha256(json.dumps(hashes(original), sort_keys=True).encode()).hexdigest()
-    commands = (PYTEST,)
+    snapshot_digest = hashlib.sha256(
+        json.dumps(report["original_sha256"], sort_keys=True).encode()
+    ).hexdigest()
+    revision = ci_failure.commit_sha if ci_failure else snapshot_digest
+    commands = (CI_PYTEST if ci_failure else PYTEST,)
     sentinel = PatchCandidate("baseline (no patch)", (), "capture failure", "controller")
     spec = spec or SandboxSpec(
         wall_timeout_seconds=20,
@@ -70,6 +94,20 @@ def repair_repository(
             write_snapshot(original, baseline)
             failure = validate(baseline, sentinel, commands)
             report["baseline"] = asdict(failure)
+            local_log = failure.stdout + "\n" + failure.stderr
+            reproduced = True
+            baseline_test_count = None
+            if ci_failure:
+                counts = pytest_failure_counts(local_log)
+                local_failures = None if counts is None else counts[0]
+                baseline_test_count = None if counts is None else sum(counts)
+                reproduced = counts is not None and local_failures == expected_failed_count
+                report["ci_baseline_failed_count"] = local_failures
+                report["ci_baseline_test_count"] = baseline_test_count
+                report["ci_reproduced"] = (
+                    reproduced and failure.exit_code == 1
+                    and not failure.timed_out and not failure.output_limited
+                )
             if (
                 failure.passed
                 or failure.exit_code != 1
@@ -77,6 +115,8 @@ def repair_repository(
                 or failure.output_limited
             ):
                 run.transition(RepairState.BLOCKED, "baseline must be an ordinary pytest failure")
+            elif not reproduced:
+                run.transition(RepairState.BLOCKED, "isolated baseline did not reproduce CI")
             else:
                 run.transition(RepairState.TRIAGED, "isolated baseline failure captured")
             feedback = ""
@@ -86,14 +126,21 @@ def repair_repository(
                 for name, data in original.items()
                 if name.endswith(".py") and name.startswith(("src/", "tests/"))
             }
-            evidence = FailureEvidence(
-                "local-evaluation",
-                repository.name,
-                revision,
-                None,
-                "python -m pytest -q",
-                (failure.stdout + failure.stderr)[-16_000:] or "pytest exited 1",
-            )
+            if ci_failure:
+                evidence = replace(
+                    ci_failure,
+                    log_excerpt=ci_failure.log_excerpt
+                    + f"\nIsolated pytest reported {expected_failed_count} failed test(s).",
+                )
+            else:
+                evidence = FailureEvidence(
+                    "local-evaluation",
+                    repository.name,
+                    revision,
+                    None,
+                    "python -m pytest -q",
+                    (failure.stdout + failure.stderr)[-16_000:] or "pytest exited 1",
+                )
             while not run.is_terminal:
                 if run.attempts_used >= run.budget.max_attempts:
                     run.transition(RepairState.EXHAUSTED, "repair attempt budget exhausted")
@@ -141,6 +188,23 @@ def repair_repository(
                 if validation.timed_out or validation.output_limited:
                     run.transition(RepairState.BLOCKED, "validator resource limit exceeded")
                     break
+                candidate_log = validation.stdout + "\n" + validation.stderr
+                if ci_failure:
+                    if validation.passed:
+                        passing = pytest_pass_count(candidate_log)
+                        if passing is None or passing != baseline_test_count:
+                            run.transition(
+                                RepairState.BLOCKED, "candidate pytest pass not corroborated"
+                            )
+                            break
+                    else:
+                        failing = pytest_failure_count(candidate_log)
+                        if validation.exit_code != 1 or failing is None:
+                            run.transition(
+                                RepairState.BLOCKED, "candidate did not return a pytest failure"
+                            )
+                            break
+                        candidate_log = f"Isolated pytest reported {failing} failed test(s)."
                 if validation.passed and oracle:
                     # Separate process; oracle never enters model feedback or source context.
                     oracle_result = validate(workspace, candidate, (("python", "-c", oracle),))
@@ -149,14 +213,17 @@ def repair_repository(
                         run.transition(RepairState.REJECTED, "withheld behavioral oracle failed")
                         break
                 if validation.passed:
-                    run.transition(RepairState.VERIFIED, "isolated verification and oracle passed")
+                    reason = (
+                        "isolated verification and oracle passed" if oracle
+                        else "isolated verification passed"
+                    )
+                    run.transition(RepairState.VERIFIED, reason)
                 else:
                     feedback = (
                         "Previous proposed patch:\n"
                         + candidate.patch
                         + "\nActual isolated verification:\n"
-                        + validation.stdout
-                        + validation.stderr
+                        + (candidate_log if ci_failure else validation.stdout + validation.stderr)
                         + RETRY_GUIDANCE
                     )[-16_000:]
                     run.transition(RepairState.TRIAGED, "isolated validation still fails")

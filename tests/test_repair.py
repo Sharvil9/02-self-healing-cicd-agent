@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from self_healing_ci.contracts import Diagnosis, PatchCandidate
+from self_healing_ci.contracts import Diagnosis, FailureEvidence, PatchCandidate
 from self_healing_ci.isolation import ValidationResult
 from self_healing_ci.model import ModelError, ModelResponse
-from self_healing_ci.repair import repair_repository
+from self_healing_ci.repair import CI_PYTEST, repair_repository
 from self_healing_ci.state import RepairBudget
 from self_healing_ci.workspace import hashes, read_snapshot
 
@@ -216,3 +216,79 @@ def test_patch_rejection_becomes_bounded_model_correction_feedback(repo):
     assert "return-expression" in model.feedback[1]
     assert "edits=[] and a nonempty refusal" in model.feedback[1]
     assert len(report["attempts"]) == 1
+
+
+CI_FAILURE = FailureEvidence(
+    "github-run-101-attempt-1-job-102",
+    "example/project",
+    "a" * 40,
+    101,
+    "python -m pytest -q",
+    "GitHub Actions pytest reported 1 failed test(s).",
+)
+CI_RED = ValidationResult(
+    False, 1, "FAILED tests/test_app.py::test_value - private trace\n1 failed in 0.01s\n", "", 0
+)
+
+
+def test_ci_failure_context_and_commit_reach_bounded_loop(repo):
+    class RecordingModel(SimulatedModel):
+        def repair(self, evidence, sources, feedback=""):
+            assert evidence.workflow_run_id == 101 and evidence.commit_sha == "a" * 40
+            assert "GitHub Actions" in evidence.log_excerpt
+            assert "Isolated pytest reported 1" in evidence.log_excerpt
+            assert "private trace" not in evidence.log_excerpt + feedback
+            return super().repair(evidence, sources, feedback)
+
+    results = iter((CI_RED, CI_RED, ValidationResult(True, 0, "1 passed in 0.01s", "", 0)))
+    model = RecordingModel()
+
+    class Validator:
+        def __init__(self, snapshot, image):
+            assert snapshot.is_dir()
+
+        def validate(self, request):
+            assert request.repository_revision == "a" * 40
+            assert request.commands == (CI_PYTEST,)
+            return next(results)
+
+    report = repair_repository(
+        repo, model, validator_factory=Validator, ci_failure=CI_FAILURE, expected_failed_count=1,
+    )
+    assert report["ci_reproduced"] and report["outcome"] == "verified"
+    assert report["original_preserved"] and report["counters"]["model_calls"] == 2
+    assert model.feedback[1].count("Isolated pytest reported 1 failed") == 1
+    assert report["history"][-1]["reason"] == "isolated verification passed"
+
+
+@pytest.mark.parametrize("baseline", [PASS, FAILURE, CI_RED])
+def test_unreproduced_ci_failure_cannot_call_model(repo, baseline):
+    model = SimulatedModel()
+    report = repair_repository(
+        repo, model, validator_factory=validator_sequence([baseline]),
+        ci_failure=CI_FAILURE, expected_failed_count=2,
+    )
+    assert report["outcome"] == "blocked"
+    assert report["ci_reproduced"] is False
+    assert model.feedback == []
+
+
+def test_ci_candidate_exit_zero_without_pytest_pass_is_blocked(repo):
+    report = repair_repository(
+        repo, SimulatedModel(), validator_factory=validator_sequence([CI_RED, PASS]),
+        ci_failure=CI_FAILURE, expected_failed_count=1,
+    )
+    assert report["outcome"] == "blocked"
+    assert report["history"][-1]["reason"] == "candidate pytest pass not corroborated"
+
+
+@pytest.mark.parametrize("candidate_summary", ["1 passed", "1 passed, 1 skipped"])
+def test_ci_candidate_must_pass_the_full_baseline_test_count(repo, candidate_summary):
+    baseline = replace(CI_RED, stdout=CI_RED.stdout.replace("1 failed", "1 failed, 1 passed"))
+    candidate = replace(PASS, stdout=f"{candidate_summary} in 0.01s")
+    report = repair_repository(
+        repo, SimulatedModel(), validator_factory=validator_sequence([baseline, candidate]),
+        ci_failure=CI_FAILURE, expected_failed_count=1,
+    )
+    assert report["ci_baseline_test_count"] == 2
+    assert report["outcome"] == "blocked"

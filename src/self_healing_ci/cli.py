@@ -1,4 +1,4 @@
-"""Developer-facing commands for the bounded M02 local repair loop."""
+"""Developer-facing commands for local evaluation and manual CI intake."""
 
 from __future__ import annotations
 
@@ -33,8 +33,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     evaluation.add_argument(
         "--correction-only", action="store_true", help="run the separate frozen rounding probe"
     )
+    github = subparsers.add_parser(
+        "repair-github", help="read an authorized failed GitHub Actions run and try a local repair"
+    )
+    github.add_argument("repository", help="approved repository in OWNER/REPO form")
+    github.add_argument("run_id", type=int, help="numeric GitHub Actions workflow run ID")
+    github.add_argument("--workflow-path", default=".github/workflows/ci.yml")
+    github.add_argument("--workflow-sha256", required=True, help="SHA-256 of the reviewed workflow")
+    github.add_argument("--job-name", default="pytest")
+    github.add_argument("--step-name", default="Run pytest")
+    github.add_argument("--output", type=Path, required=True, help="new metadata-only JSON report")
 
     args = parser.parse_args(argv)
+    if args.command == "repair-github":
+        from .github_intake import repair_github
+
+        return repair_github(
+            args.repository, args.run_id, workflow_path=args.workflow_path,
+            workflow_sha256=args.workflow_sha256, job_name=args.job_name,
+            step_name=args.step_name, output=args.output,
+        )
     if args.command == "freeze-evaluation":
         from .evaluation import freeze_inputs
 

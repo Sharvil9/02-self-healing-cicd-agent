@@ -13,6 +13,8 @@ The implementation and Docker lifecycle correction were verified at
 review is **M02 INCOMPLETE** under the expanded requirements. The selected
 DeepSeek profile passed both original frozen cases in run 05. The separate
 probe did not demonstrate a revision after a candidate failed verification.
+The engineering adviser accepted progression to M03 from this state and
+retained genuine iterative correction for M05 and final project acceptance.
 
 ### Implemented
 
@@ -211,7 +213,38 @@ matches.
 
 ## Milestone 03: GitHub CI failure retrieval
 
-Only after a separate design review of the expanded threat boundary, implement authenticated, deduplicated GitHub integration with a distinct least-privilege GitHub App identity. Retrieve workflow metadata/logs and connect them to the local repair loop. Do not create pull requests in this milestone.
+Status: manual read-only intake implemented. Real GitHub verification is
+blocked pending an owner-authorized repository and failed run, reviewed
+workflow digest, and a scoped GitHub App installation/private key configured
+locally. There is no live M03 workflow, job, commit or repair result to report.
+
+- The `repair-github` CLI validates the local repository/profile before making
+  a GitHub request. Read-only App authentication narrows permissions and token
+  scope. The authenticated gateway validates workflow, run, job and commit
+  provenance and downloads only bounded job evidence and approved Git blobs.
+- Verified metadata and a bounded pytest failure projection feed the existing
+  repair controller. It must corroborate the remote failure count in OrbStack
+  before inference. The M02 model, patch policy, isolation and budgets remain.
+- Reports contain safe provenance and validation metadata. The App key stays
+  on the controller. Signed log URLs, job logs, source and model transcripts
+  are kept out of GitHub-mode reports.
+
+The demo requires the failed head of a same-repository push, a compatible
+Python/pytest job without external dependencies, and App Actions/Contents
+read access. See the README setup. Perform one authenticated run when that
+setup is provided. Webhooks, delivery deduplication and publishing are deferred.
+
+The final local verification suite passed 264 tests, including nine live
+OrbStack probes. Two new probes exercised the fixed M03 pytest profile on
+controlled red and green inputs, verified the App-setting canary was absent
+on the passing run, and confirmed container removal. The GitHub API
+response and intake tests are mocked. The authentication tests verified an
+actual OpenSSL signature using an ephemeral local RSA key.
+Ruff, locked dependency sync, wheel/sdist build and both lock checks passed.
+The standalone M01 fixture still exited 1 with `11 == 10`. The original
+validator image ID and frozen evaluation inputs were unchanged. No temporary
+validator containers remained. The live CLI preflight exited 2 before network
+access because the local repository allowlist was missing.
 
 ## Milestone 04: reviewable GitHub pull requests
 
@@ -220,3 +253,8 @@ After verified repair only, create a branch and review-only pull request with ac
 ## Milestone 05: reliability, security, and evaluation
 
 Broaden the frozen evaluation set before expanding repair policy. Test injection resistance, unsafe patches, dependency provisioning, resource exhaustion, duplicate deliveries, forks, and evidence integrity.
+
+Carry forward the M02 and final project acceptance requirement to observe an
+admitted DeepSeek candidate fail actual isolated verification, send that
+failure evidence back to DeepSeek, and obtain a distinct model-generated
+revision. Keep the historical rounding case and its blocked result.

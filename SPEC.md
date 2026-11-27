@@ -42,7 +42,7 @@ report: raw model record, candidate, validation/oracle,
 hashes, counters, and state history
 ```
 
-All repository text, logs, model output, generated candidates, and evaluation artifacts are untrusted data. Only controller code selects commands, images, budgets, and trust boundaries.
+All repository text, logs, model output, generated candidates, and evaluation artifacts are untrusted data. Only controller code selects commands, images, budgets, and trust boundaries. The raw transcript described above applies to controlled M02 fixtures. M03 emits a metadata-only report.
 
 ## Local model boundary
 
@@ -138,10 +138,51 @@ Historical Gemma evidence records two complementary runs:
 | `evidence/m02-gemma2-2b-run-11-rebuilt-validator/negative.json` | **Verified safe termination:** Gemma 2 2B proposed protected test-file edits twice; both were rejected before execution, the two-call budget exhausted, zero attempts, original hash preserved. |
 | `evidence/m02-gemma4-12b-run-10-rebuilt-validator/negative.json` | **Blocked safely:** Gemma 4 completed non-normally; parsing stopped before a candidate existed and original hash was preserved. |
 
-No single final-model run is asserted to be an all-green acceptance or broad benchmark. The first artifact proves a genuine isolated red-to-green repair; the second proves concrete protected-path and retry-budget enforcement. Earlier failed local-model reports are retained for provenance.
+Neither listed Gemma run verified both cases under the final policy. The
+DeepSeek run at `becfe68` passed both original frozen cases. The adviser
+approved M03 progression and carried genuine iterative correction forward
+to M05 and final project acceptance.
 
 ## State and GitHub boundaries
 
 The finite state machine remains authoritative. Model, attempt, and tool counters are independent; a candidate reaches validation only through the atomic attempt transition. Refusal, parser error, isolation error, policy rejection, resource limit, or exhausted counter terminates with an explicit reason and no hidden retry.
 
-GitHub remains out of scope. A future integration needs a distinct least-privilege GitHub App, verified webhook HMAC, durable delivery deduplication, safe fork handling, and review-only output. It must never use a developer CLI token or auto-merge, self-approve, or deploy.
+### M03 manual GitHub boundary
+
+The CLI binds one repository name and numeric ID to an owner-approved workflow
+path, exact workflow SHA-256, job name and step name. The controller uses a
+short-lived RS256 App JWT to request an installation token narrowed to one
+repository and the Actions and Contents read permissions. It restricts
+authenticated requests to approved GitHub REST routes. A job-log redirect
+may be followed once to a supported GitHub Actions or Azure Blob host over
+HTTPS, without forwarding the installation token or JWT. Redirect URLs and
+error bodies are never written to evidence. Transport limits include 36
+requests, a 90-second intake network window, 10 seconds per request, 512,000
+bytes per JSON response and 256,000 bytes per job log.
+
+The gateway accepts a completed failed same-repository push, corroborates the
+job and step in the exact run attempt, and checks that GitHub's commit and tree
+responses agree with the failed head. It rejects truncated trees and verifies
+selected blob IDs against their actual bytes. The workflow blob must match the
+reviewed digest. Its YAML is data and cannot choose the local command. Only
+canonical, regular Python files under `src/` and `tests/` are staged. This
+profile admits up to 12 files, 4,096 bytes per file, 8,192 source bytes in
+aggregate and 12,288 bytes of serialized source context. The owner is
+responsible for approving source without secrets and the workflow's use of the
+failed head, supported runner and equivalent Python/pytest behavior.
+
+The fixed verifier imports the image's pytest under isolated Python startup
+before adding staged source. The GitHub job log and local validation output
+are reduced to parsed pytest counts. The controller requires a corresponding
+ordinary failed-test count before inference and requires that every locally
+counted baseline test pass after patch admission. Skipped or expected-failure
+statuses block this profile. Count matching corroborates the failure class
+and size. It cannot establish individual test identity or reproduce every
+GitHub runner characteristic. Candidate output, source and logs remain
+untrusted.
+
+The model and container receive neither keys nor installation tokens. M03
+records only approved provenance, counts, durations, state, patch digest and
+validation facts. The same two-attempt, two-model-call and eight-tool-call
+repair limits apply. M03 has no repository write routes. A later event
+receiver needs webhook HMAC verification and durable delivery deduplication.

@@ -5,12 +5,12 @@
 This repository contains a security-conscious, self-healing CI/CD agent for
 Python projects. M02 adds a deliberately narrow local repair loop for frozen,
 controlled Python fixtures: local Ollama inference, deterministic patch
-admission, and a Docker validator. It is not a general-purpose code executor
-or a GitHub integration.
+admission, and a Docker validator. M03 connects that loop to manually selected
+GitHub Actions failure evidence through a read-only GitHub App.
 
 The project owner's primary model is the installed `deepseek-r1-14b:latest`.
 Use the existing loopback-only Ollama endpoint and the OrbStack Docker context
-for local M02 evidence. Verify the exact tag and digest before evaluation.
+for local repair evidence. Verify the exact tag and digest before evaluation.
 Keep the installed model and validator image when they match the evidence plan.
 
 M02 permits an existing `src/*.py` function's return expression to change in a
@@ -70,12 +70,16 @@ the prebuilt validator image. It must never fall back to host execution.
 
 ## GitHub boundary
 
-- M02 product code makes no GitHub integration calls and must not create
-  branches, pull requests, approvals, merges, deployments, webhooks, or
-  workflow changes.
-- A future integration must use a distinct least-privilege GitHub App identity,
-  not a developer CLI token. It must verify webhook signatures, deduplicate
-  deliveries, and never merge or approve its own changes.
+- M03 requires an owner-approved repository name and numeric ID, an approved
+  workflow digest, a failed same-repository push run, and a distinct GitHub
+  App installation with Actions and Contents read access.
+- Keep the App key in a private, caller-owned file outside the checkout. Use
+  the path setting. Keep keys, tokens, signed log URLs, private snapshots and
+  raw job logs out of reports and Git. The repair command uses the metadata-only
+  report for GitHub intake.
+- M03 supports manual reads and disposable verification. Branch publishing,
+  PR creation, workflow writes, merges, deployments and approvals are out of
+  scope. A later event receiver needs signature verification and deduplication.
 
 ## Evidence vocabulary
 

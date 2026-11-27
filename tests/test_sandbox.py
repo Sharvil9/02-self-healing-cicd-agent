@@ -11,8 +11,10 @@ from unittest.mock import Mock
 import pytest
 
 from self_healing_ci import sandbox
+from self_healing_ci.ci_logs import pytest_failure_count, pytest_pass_count
 from self_healing_ci.contracts import PatchCandidate
 from self_healing_ci.isolation import NetworkMode, SandboxSpec, ValidationRequest
+from self_healing_ci.repair import CI_PYTEST
 from self_healing_ci.sandbox import DockerValidator, IsolationError
 
 REAL = pytest.mark.skipif(
@@ -186,3 +188,28 @@ def test_missing_image_fails_closed(tmp_path) -> None:
     with pytest.raises(IsolationError, match="image"):
         validator = DockerValidator(tmp_path, image="self-healing-ci-nonexistent:never")
         validator.validate(request("pass"))
+
+
+@REAL
+@pytest.mark.parametrize("expected", [1, 2])
+def test_manual_ci_pytest_profile_uses_staged_code_without_app_settings(
+    tmp_path, monkeypatch, expected
+) -> None:
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY_PATH", "/unused/local-key-canary.pem")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src" / "answer.py").write_text("def answer():\n    return 2\n")
+    (tmp_path / "tests" / "test_answer.py").write_text(
+        "import os\nfrom answer import answer\n\n"
+        "def test_app_settings_are_absent():\n"
+        "    assert 'GITHUB_APP_PRIVATE_KEY_PATH' not in os.environ\n\n"
+        "def test_answer():\n"
+        f"    assert answer() == {expected}\n"
+    )
+    result = DockerValidator(tmp_path).validate(replace(request("pass"), commands=(CI_PYTEST,)))
+    if expected == 1:
+        assert result.exit_code == 1 and pytest_failure_count(result.stdout) == 1, result
+    else:
+        assert result.passed and pytest_pass_count(result.stdout) == 2, result
+    assert result.metadata["cleanup_confirmed"]
+    assert_container_removed(result.metadata["container"])
