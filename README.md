@@ -24,12 +24,14 @@ deploy.
 - uv 0.13 or newer;
 - Git for normal project work.
 
-For live M02 validation, also provide a Linux Docker engine and the locally
-built `self-healing-ci-validator:m02` image. Model evaluation needs an allowed
-cached local Ollama model on literal `127.0.0.1`; remote, credentialed,
-cloud-suffixed, and Qwen-named endpoints/models are rejected.
+For live M02 validation, the development host uses OrbStack with the locally
+built `self-healing-ci-validator:m02` image. The primary model is the installed
+`deepseek-r1-14b:latest` on Ollama at `127.0.0.1:11434`. This exact tag is a
+DeepSeek-R1 distill with `qwen2` architecture. The adapter rejects remote and
+credentialed endpoints, and model IDs named Qwen or suffixed with cloud.
 
-Build the validator image from the checked-in sources before live validation:
+Use the existing validator image when it matches the sandbox sources. To build
+it when missing or when its inputs have changed:
 
     docker build --pull=false --tag self-healing-ci-validator:m02 sandbox
 
@@ -104,20 +106,25 @@ forcing removal and reports an infrastructure error if cleanup is unconfirmed.
 Write a frozen evaluation report into a new directory only:
 
     uv run self-healing-ci evaluate \
-        --model gemma4:12b \
-        --endpoint http://127.0.0.1:11435 \
+        --model deepseek-r1-14b:latest \
+        --endpoint http://127.0.0.1:11434 \
         --output evidence/my-m02-run
 
-The evaluation refuses changed frozen inputs and never falls back to host
-execution.
+The evaluation refuses changed frozen inputs and runs all candidates through
+Docker. Add `--correction-only` and a fresh output directory to run the separate
+frozen signed rounding probe. A passing correction probe alone does not show
+that the model revised a failed candidate.
 
 See SPEC.md for the full contract and threat boundaries, AGENTS.md for
 operating rules, and PLAN.md for evidence and the next milestone.
 
 ## M02 evidence and limits
 
-Final-policy evidence is deliberately reported by behavior, not collapsed into
-an overstated single-model benchmark.
+Historical Gemma evidence records two complementary results from the earlier
+milestone. The primary DeepSeek acceptance report is recorded in [PLAN.md](PLAN.md).
+DeepSeek passed both original frozen cases in one run. Full M02 acceptance
+remains incomplete because the separate rounding probe did not yield a
+candidate that could enter the execution and revision cycle.
 
 - `evidence/m02-gemma4-12b-run-10-rebuilt-validator/positive.json` — **Verified**:
   genuine local `gemma4:12b` selected `sum(values) + 1` → `sum(values)`.
@@ -138,7 +145,7 @@ genuine local-model runs. Earlier unsuccessful runs remain under `evidence/` as
 provenance.
 
 M02 applies only to frozen, dependency-free controlled fixtures and
-return-expression changes. Docker Desktop, its daemon/VM, the host kernel, and
+return-expression changes. OrbStack, its daemon/VM, the host kernel, and
 the image build chain remain trusted computing base; the container controls are
 not a claim of complete protection against a malicious daemon, image, host, or
 kernel escape. GitHub CI ingestion, authentication, branches, pull requests,

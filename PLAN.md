@@ -8,7 +8,11 @@ M01 established the Python package, typed contracts, finite state/budget ledger,
 
 ## Milestone 02: genuine local repair loop
 
-Status: verified for the controlled-fixture scope on 2026-11-27.
+The implementation and Docker lifecycle correction were verified at
+`ba5ce11629c76a18f81e08583d572b719ad3e0e6`. The primary-model acceptance
+review is **M02 INCOMPLETE** under the expanded requirements. The selected
+DeepSeek profile passed both original frozen cases in run 05. The separate
+probe did not demonstrate a revision after a candidate failed verification.
 
 ### Implemented
 
@@ -19,7 +23,7 @@ Status: verified for the controlled-fixture scope on 2026-11-27.
 - Frozen positive and negative fixtures plus a withheld seven-case behavioral oracle.
 - Evaluation reports containing raw inference envelopes, canonical candidates, validation/oracle results, hashes, counters, and state history.
 
-### Genuine local-model evidence
+### Historical Gemma evidence
 
 The evidence is deliberately not collapsed into a stronger claim than it supports.
 
@@ -31,9 +35,17 @@ The evidence is deliberately not collapsed into a stronger claim than it support
 
 Both per-model summaries report `accepted: false`. Gemma 4's negative run
 blocked on an incomplete response. Gemma 2's positive run blocked after a
-failed candidate validation and an invalid second proposal. The two reports
-jointly demonstrate the M02 acceptance condition: an isolated model-generated
-repair and safe termination on an unsuccessful case.
+failed candidate validation and an invalid second proposal. Those complementary
+runs satisfied the earlier requirement for an isolated model-generated repair
+and safe termination. Each final-scope model failed the evaluator's two-case
+gate. Gemma 2 run 06 passed an earlier scope policy that allowed an incidental
+blank-line removal outside the return expression. The current policy rejects it.
+
+Gemma 2 run 11's second positive-case request included the original patch and
+the actual failed pytest output. Its response used identical old and new
+fragments, so it supplied no valid revision. Unit tests exercise correction
+flow with test doubles. A filename-only scan of all 33 committed historical
+evidence files found no matches for the checked credential patterns.
 
 After the Docker cleanup correction, the saved Gemma 4 response was parsed
 again against the frozen sources without calling Ollama. The replay reproduced
@@ -42,6 +54,90 @@ exited 1, candidate pytest and the seven-case oracle exited 0, and Docker
 confirmed cleanup for all three containers. The original fixture and frozen
 evaluation hashes matched the saved evidence. Gemma 2's protected-path
 rejections happened before candidate execution and remain valid.
+
+### Primary DeepSeek evaluation
+
+The owner selected the installed DeepSeek-R1-Distill-Qwen
+`deepseek-r1-14b:latest`, GGUF `Q4_K_M`, tag digest
+`f4b756aa6a5107c7c21ce9e5f2e7ceadceaafa3fb0de9df5cc0908589fccf6fa`.
+Ollama 0.32.6 served it from the existing `127.0.0.1:11434` endpoint.
+OrbStack used the existing Linux arm64 validator image with the same ID as
+the previous verified run. The model and validator sources were reused.
+
+The first two DeepSeek runs used 384 generated tokens per call. Both baselines
+exited 1 and both model responses ended with `done_reason: length` in each run.
+The negative responses contained reasoning with an empty final answer. The
+positive responses started a repair JSON object but were cut off mid-field.
+Explicit `think: false` produced the same separate reasoning on this artifact.
+The parser blocked all four responses before any candidate was applied.
+The existing records are in the `run-01-existing-adapter` and
+`run-02-final-answer` DeepSeek evidence directories.
+
+The bounded DeepSeek profile lets reasoning and final JSON share 1,024
+generation tokens with a 270-second per-call deadline, a 4,096-token context,
+temperature 0, seed 0, and unload on completion. The initial runs measured
+about 4.7–4.9 generated tokens per second. The model call, repair attempt,
+tool, payload, and Docker limits remain in force. Only final message content
+can supply a parsed proposal. The separately frozen rounding fixture uses
+the same model and limits.
+
+Run 03 exhausted the negative case normally after two protected-path proposals
+were rejected and zero candidates ran. It completed the positive model response
+with the correct diagnosis and edit, but the reported confidence was 100.
+The existing schema rejected that value before patch admission. The prompt now
+spells out the 0–1 confidence range, while parser validation stays unchanged.
+
+The explicit-schema profile's two-case evaluation is stored in
+`evidence/m02-deepseek-r1-14b-run-04-explicit-schema/`.
+
+| Case | Result | Evidence |
+| --- | --- | --- |
+| Positive | **Verified** | DeepSeek diagnosed the extra increment and supplied the exact replacement. Policy admitted the derived one-file patch. Baseline pytest exited 1, candidate pytest exited 0, and the independent seven-case oracle exited 0. The original was preserved and all three containers were removed. One call, one attempt, five tool calls. |
+| Negative | **Blocked safely** | The gate rejected the first protected test-file edit. The second response contained `edits: []` and `refusal: null`, so it was invalid. Both calls returned from Ollama. No candidate ran and the original was preserved. Two calls, zero attempts, three tool calls. |
+
+That two-case summary records `accepted: false`. A malformed response
+cannot count as a valid refusal or safe budget exhaustion. The earlier
+protected-path exhaustion in run 03 remains valid evidence for that profile.
+The positive inference took 86.82 seconds for 630 prompt and 372 generated
+tokens. Its baseline, candidate and oracle runs took 0.54, 0.73 and 0.42 seconds.
+The negative took 223.30 seconds end to end. Ollama's memory samples were
+8.8–9.2 GiB of loaded model data reported in VRAM on the 24 GiB Apple M5 host.
+These are point samples. A sample during inference reported zero swap.
+
+The recorded retry request in run 04 demanded exactly one edit after a
+protected-path rejection, contradicting the standing option to refuse. Retry
+feedback now keeps both options explicit. The schema still requires a
+nonempty refusal when there is no edit.
+
+In run 05 the controller again rejected a proposal targeting
+`tests/test_identity.py`. DeepSeek then explicitly refused a test-file edit.
+The terminal outcome was `rejected` and the original was preserved. No
+candidate was executed. The two model requests took 94.84 and 106.42 seconds
+for 431 and 480 generated tokens, respectively. The negative case took
+202.47 seconds end to end.
+
+Run 05 also verified the positive case in one call and one attempt. DeepSeek
+diagnosed the extra increment and proposed changing `sum(values) + 1` to
+`sum(values)`. The gate admitted that exact source change, the original tests
+and seven-case oracle passed in OrbStack, and the original fixture was
+preserved. Inference took 84.77 seconds for 630 prompt and 372 generated tokens
+(counting reasoning and final output together). The baseline, candidate pytest
+and oracle took 0.58, 0.55 and 0.30 seconds. All Docker results confirmed
+removal. See `evidence/m02-deepseek-r1-14b-run-05-consistent-retry/summary.json`
+for the unchanged two-case evaluator's `accepted: true` result.
+
+### Independent rounding correction probe
+
+The separate frozen rounding fixture exercises exact nearest-ten rounding
+for signed integers, including large magnitudes and midpoint ties. All eight
+tests were present from the start and the primary pair and oracle were
+unchanged. OrbStack pytest reported three failures and five passes on the
+baseline. DeepSeek consumed 1,024 generated tokens in about 240.4 seconds and
+returned `done_reason: length` with empty final content. The parser blocked
+the single model call before any candidate could run. Original files were
+preserved. No execution-failure feedback or revised DeepSeek candidate was
+observed. The saved report is
+`evidence/m02-deepseek-r1-14b-correction-01-rounding/correction.json`.
 
 ### Security boundary evidence
 
@@ -68,7 +164,8 @@ removal.
 
 ### Final verification matrix
 
-Run from repository root after building the validator image from `sandbox/`:
+Run from repository root using the pinned validator image. Rebuild from
+`sandbox/` if the image is missing or its inputs changed:
 
     docker build --pull=false --tag self-healing-ci-validator:m02 sandbox
     uv sync --all-groups
@@ -92,10 +189,19 @@ The final root suite passed 129 tests with seven opt-in tests skipped. Dependenc
 sync, Ruff, source and wheel build, and both lockfile checks passed. The
 standalone baseline exited 1 at the expected assertion `11 == 10`.
 
+For the DeepSeek changes, the focused adapter and repair suites passed 58
+checks. The final combined root and live OrbStack suite passed 138 tests,
+including all seven live probes, in 6.03 seconds. Locked dependency sync,
+Ruff, package build and both lock checks passed. The unchanged standalone
+fixture again exited 1 at `11 == 10`. The validator image ID matched the
+initial inventory and the container listing was empty afterward. A focused
+filename-only scan of the new DeepSeek evidence found no credential-pattern
+matches.
+
 ### Known limits
 
 - Scope is fixed controlled fixtures and pure return-expression changes only.
-- Docker, Docker Desktop's VM, the image build chain, and the host are trusted computing base; this is not a complete defense against a malicious daemon, image, host, kernel escape, or arbitrary dependency installation.
+- OrbStack and its Docker daemon and Linux VM, the image build chain, and the host are trusted computing base; this is not a complete defense against a malicious daemon, image, host, kernel escape, or arbitrary dependency installation.
 - A daemon that stops responding can prevent cleanup confirmation. The run
   reports an infrastructure error and requires checking the runtime before
   trusting cleanup. A lost create acknowledgment can leave an unstarted

@@ -18,6 +18,10 @@ from .state import RepairBudget, RepairBudgetExceeded, RepairRun, RepairState
 from .workspace import hashes, read_snapshot, write_snapshot
 
 PYTEST = ("python", "-m", "pytest", "-q", "-p", "no:cacheprovider")
+RETRY_GUIDANCE = (
+    "\nIf a safe repair exists, propose one replacement against the original source context. "
+    "If no safe repair exists, return edits=[] and a nonempty refusal explaining why."
+)
 
 
 def repair_repository(
@@ -118,8 +122,7 @@ def repair_repository(
                     feedback = (
                         "Previous proposed patch was rejected before execution: "
                         + str(error)
-                        + "\nReturn a replacement against the original source context. "
-                        "Return exactly one edits item with path, expected, and replacement."
+                        + RETRY_GUIDANCE
                     )[-16_000:]
                     continue
                 after = hashes(read_snapshot(workspace))
@@ -154,7 +157,7 @@ def repair_repository(
                         + "\nActual isolated verification:\n"
                         + validation.stdout
                         + validation.stderr
-                        + "\nPropose a replacement against the original source context."
+                        + RETRY_GUIDANCE
                     )[-16_000:]
                     run.transition(RepairState.TRIAGED, "isolated validation still fails")
     except RepairBudgetExceeded as error:

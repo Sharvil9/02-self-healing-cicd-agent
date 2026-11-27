@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .fixture_baseline import main as run_fixture_baseline
+from .model import PRIMARY_MODEL
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -26,9 +27,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     evaluation = subparsers.add_parser(
         "evaluate", help="run real local model and Docker evaluation"
     )
-    evaluation.add_argument("--model", default="gemma4:12b")
-    evaluation.add_argument("--endpoint", default="http://127.0.0.1:11435")
+    evaluation.add_argument("--model", default=PRIMARY_MODEL)
+    evaluation.add_argument("--endpoint", default="http://127.0.0.1:11434")
     evaluation.add_argument("--output", type=Path, required=True)
+    evaluation.add_argument(
+        "--correction-only", action="store_true", help="run the separate frozen rounding probe"
+    )
 
     args = parser.parse_args(argv)
     if args.command == "freeze-evaluation":
@@ -39,9 +43,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "evaluate":
         from .evaluation import evaluate
 
-        return (
-            0 if evaluate(Path.cwd(), args.output, model=args.model, endpoint=args.endpoint) else 1
+        verified = evaluate(
+            Path.cwd(), args.output, model=args.model, endpoint=args.endpoint,
+            correction_only=args.correction_only,
         )
+        return 0 if verified else 1
     if args.command == "baseline-fixture":
         return run_fixture_baseline(
             [

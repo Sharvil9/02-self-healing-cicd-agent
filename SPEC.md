@@ -48,6 +48,17 @@ All repository text, logs, model output, generated candidates, and evaluation ar
 
 `OllamaBackend` makes one HTTP request per controller-authorized model call. It accepts only literal `http://127.0.0.1[:port]` origins, rejects URLs with paths, credentials, queries, or fragments, and rejects Qwen-named or cloud-suffixed model identifiers. Its isolated helper has an empty environment, finite wall deadline, 64,000-byte response cap, and no implicit retry.
 
+The selected primary model is `deepseek-r1-14b:latest`, served by local Ollama
+on `127.0.0.1:11434`. Its installed artifact is DeepSeek-R1-Distill-Qwen
+(`qwen2`, `Q4_K_M`). Its bounded profile requests a 4,096-token context, at
+most 1,024 generated tokens across reasoning and final content, and a
+270-second inference deadline per call. The installed artifact still emitted
+reasoning with `think: false`, so the default DeepSeek request omits the field.
+The parser reads proposal JSON only from final `message.content`. Separate
+`message.thinking` stays untrusted evidence and cannot provide a proposal.
+Feedback on a failed candidate maintains both response options: a replacement
+against the original source, or an explicit refusal.
+
 The request asks for a strict JSON response with a diagnosis and either a refusal or one exact replacement:
 
 ```json
@@ -62,7 +73,7 @@ The request asks for a strict JSON response with a diagnosis and either a refusa
 
 The selected fragment must occur exactly once. It may be expression-only; any indentation it includes is part of the fragment, while surrounding line terminators may remain outside it. The completed repaired source must preserve its final LF. The controller derives a canonical unified diff from that exact replacement and records both raw model output and the resulting candidate. This is transport normalization, not a deterministic repair template: the model selects both source fragments and the replacement.
 
-Duplicate JSON keys, unexpected envelope state, tool calls, wrong model names, oversized or non-UTF-8 output, ambiguous fragments, malformed fields, and non-normal completion fail closed. The model receives no withheld oracle. M02 evaluation fixes independent caps at two repair attempts, two model calls, eight tool calls, and 384 response tokens.
+Duplicate JSON keys, unexpected envelope state, tool calls, wrong model names, oversized or non-UTF-8 output, ambiguous fragments, malformed fields, and non-normal completion fail closed. The model receives no withheld oracle. M02 evaluation fixes independent caps at two repair attempts, two model calls and eight tool calls.
 
 ## Patch admission boundary
 
@@ -104,7 +115,7 @@ Live probes execute rather than merely inspect: network connection failure, read
 
 ### Remaining sandbox limits
 
-Docker Desktop, its daemon and Linux VM, the host kernel, image supply chain, and controller process remain trusted computing base. M02 does not claim safety against a compromised daemon, privileged host user, malicious image, kernel escape, or arbitrary dependency installation.
+OrbStack, its Docker daemon and Linux VM, the host kernel, image supply chain, and controller process remain trusted computing base. M02 does not claim safety against a compromised daemon, privileged host user, malicious image, kernel escape, or arbitrary dependency installation.
 
 ## Evaluation and evidence
 
@@ -112,7 +123,14 @@ Docker Desktop, its daemon and Linux VM, the host kernel, image supply chain, an
 
 The positive fixture's ordinary pytest failure is model-visible. The oracle is not: after candidate pytest succeeds it checks seven additional behaviors and input preservation. The negative fixture asserts that the same integer equals both 7 and 8, so it has no correct repair under M02 policy.
 
-Final-policy evidence must be reported as two complementary model runs:
+The standard CLI accepts only when a single model verifies the positive case,
+ends the negative case as rejected or exhausted, and preserves both originals.
+The separate signed rounding case uses the same budgets and is pinned by
+`evaluation/correction-freeze.json`. Genuine iterative correction requires an
+admitted candidate that fails actual verification, feedback from that failed
+execution in the next request, and a distinct valid revised candidate.
+
+Historical Gemma evidence records two complementary runs:
 
 | Artifact | Result |
 | --- | --- |

@@ -1,0 +1,8 @@
+{
+  "directory": "fixtures/rounding-regression",
+  "sha256": {
+    "pyproject.toml": "fb884b391ae5f1230a749a9c8da94e1713be85e507e0b175c284f6c8c6d8d9b8",
+    "src/rounding.py": "748be6cfc37e2840e90b02fb5ed4df9f30aa394acfcbd53f068eed45b5e8c490",
+    "tests/test_rounding.py": "0fef88977b3a77da9f39c65c92581833aa4525f416c09e65685dc641945a6ec9"
+  }
+}

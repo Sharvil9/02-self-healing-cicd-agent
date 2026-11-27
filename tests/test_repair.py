@@ -214,4 +214,5 @@ def test_patch_rejection_becomes_bounded_model_correction_feedback(repo):
     assert report["counters"] == {"attempts": 1, "model_calls": 2, "tool_calls": 5}
     assert len(report["rejected_proposals"]) == 1
     assert "return-expression" in model.feedback[1]
+    assert "edits=[] and a nonempty refusal" in model.feedback[1]
     assert len(report["attempts"]) == 1

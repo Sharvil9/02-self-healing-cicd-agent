@@ -8,6 +8,11 @@ controlled Python fixtures: local Ollama inference, deterministic patch
 admission, and a Docker validator. It is not a general-purpose code executor
 or a GitHub integration.
 
+The project owner's primary model is the installed `deepseek-r1-14b:latest`.
+Use the existing loopback-only Ollama endpoint and the OrbStack Docker context
+for local M02 evidence. Verify the exact tag and digest before evaluation.
+Keep the installed model and validator image when they match the evidence plan.
+
 M02 permits an existing `src/*.py` function's return expression to change in a
 disposable copy only. It does not install target dependencies, run arbitrary
 model-selected commands, broaden the patch policy, create branches or pull
@@ -59,7 +64,7 @@ the prebuilt validator image. It must never fall back to host execution.
 - Dependency installation can execute target code. M02 therefore installs no
   target dependency: the validator image has a pinned, hash-checked pytest
   environment and accepts only the controlled fixtures' existing layout.
-- Docker Desktop, its daemon, the image build, and the host kernel/VM remain
+- OrbStack, its Docker daemon and Linux VM, the image build, and the macOS host remain
   trusted computing base. Do not describe the container as a complete host
   security boundary.
 

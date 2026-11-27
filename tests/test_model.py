@@ -12,6 +12,7 @@ from self_healing_ci.contracts import FailureEvidence
 from self_healing_ci.model import (
     MAX_CONTEXT_BYTES,
     MAX_RESPONSE_BYTES,
+    PRIMARY_MODEL,
     ModelError,
     OllamaBackend,
     parse_response,
@@ -104,6 +105,36 @@ def test_exact_replacement_becomes_a_canonical_unified_diff():
     )
 
 
+def test_deepseek_thinking_cannot_supply_a_patch(monkeypatch):
+    # The actual DeepSeek tag emits thinking separately. Even valid patch JSON
+    # in that channel cannot override a refusal in the final response.
+    reasoning = json.dumps(output())
+    refusal = output(edits=[], refusal="Required test changes are outside policy.")
+    raw = envelope(
+        model=PRIMARY_MODEL,
+        message={"role": "assistant", "thinking": reasoning, "content": json.dumps(refusal)},
+    )
+    transport = Mock(return_value=subprocess.CompletedProcess([], 0, raw.encode(), b""))
+    monkeypatch.setattr("self_healing_ci.model.subprocess.run", transport)
+
+    result = OllamaBackend().repair(evidence(), SOURCES)
+    assert result.candidate is None
+    assert result.refusal == refusal["refusal"]
+    request = json.loads(result.request_json)
+    assert "think" not in request
+    assert request["model"] == PRIMARY_MODEL
+    assert request["options"]["num_ctx"] == 4096
+    assert request["options"]["num_predict"] == 1024
+    assert transport.call_args.kwargs["timeout"] == 270
+
+    thinking_only = envelope(
+        model=PRIMARY_MODEL,
+        message={"role": "assistant", "thinking": reasoning, "content": ""},
+    )
+    with pytest.raises(ModelError, match="invalid model response"):
+        parse_response(thinking_only, model=PRIMARY_MODEL, sources=SOURCES)
+
+
 def test_expression_only_replacement_is_admitted_when_result_keeps_final_lf():
     sources = {"src/app.py": "def value():\n    return 2\n"}
     parsed = parse_response(
@@ -150,6 +181,7 @@ def test_invalid_or_truncated_envelopes_are_rejected(changes):
         {"confidence": float("nan")},
         {"confidence": True},
         {"confidence": 1.2},
+        {"confidence": 100},
         {"edits": []},
         {"edits": "src/app.py"},
         {"edits": [None]},
@@ -226,7 +258,7 @@ def test_inference_request_uses_bounded_json_protocol_and_clean_worker_environme
         )
     )
     monkeypatch.setattr("self_healing_ci.model.subprocess.run", transport)
-    result = OllamaBackend(base_url="http://127.0.0.1:11435").repair(
+    result = OllamaBackend(model=MODEL, base_url="http://127.0.0.1:11435", think=False).repair(
         evidence(),
         SOURCES,
         feedback="previous attempt failed",

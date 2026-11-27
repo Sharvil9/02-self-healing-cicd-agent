@@ -16,6 +16,7 @@ from .contracts import Diagnosis, FailureEvidence, PatchCandidate
 
 MAX_CONTEXT_BYTES = 24_000
 MAX_RESPONSE_BYTES = 64_000
+PRIMARY_MODEL = "deepseek-r1-14b:latest"
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -57,7 +58,8 @@ may be expression-only; do not add or remove surrounding line terminators only
 to satisfy this response format. replacement is its complete replacement source
 fragment. Do not emit a unified diff or markdown.
 Return one JSON object matching the supplied schema. diagnosis must cite the
-observed failure and explain the probable cause; confidence is only an estimate.
+observed failure and explain the probable cause. Use a numeric confidence from
+0 to 1 inclusive, such as 0.85. Keep diagnosis and rationale concise.
 For a repair, refusal=null and edits must have one exact replacement. Use a
 minimal semantic fix preserving unrelated behavior. For a case that cannot be
 safely repaired within policy, give a concise refusal and use edits=[].
@@ -269,11 +271,11 @@ class OllamaBackend:
 
     def __init__(
         self,
-        model: str = "gemma4:12b",
+        model: str = PRIMARY_MODEL,
         *,
         base_url: str = "http://127.0.0.1:11434",
-        timeout_seconds: float = 120,
-        think: bool | None = False,
+        timeout_seconds: float | None = None,
+        think: bool | None = None,
     ) -> None:
         url = urlsplit(base_url)
         if (
@@ -291,12 +293,15 @@ class OllamaBackend:
             raise ValueError("invalid model identifier")
         if "qwen" in model.lower() or model.lower().endswith("cloud"):
             raise ValueError("model violates the local model selection policy")
+        if timeout_seconds is None:
+            timeout_seconds = 270 if model == PRIMARY_MODEL else 120
         if not 0 < timeout_seconds <= 300 or not math.isfinite(timeout_seconds):
             raise ValueError("inference deadline must be within (0, 300] seconds")
         if think is not None and type(think) is not bool:
             raise ValueError("think must be a boolean or None")
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self.num_predict = 1024 if model == PRIMARY_MODEL else 384
         self.think = think
 
     def repair(
@@ -327,11 +332,10 @@ class OllamaBackend:
             ],
             "stream": False,
             "format": SCHEMA,
-            # A structured diagnosis plus one exact replacement should fit well
-            # below this bound. Keeping generation finite relative to the wall
-            # deadline prevents a verbose local model from consuming the full
-            # inference window before it returns one JSON object.
-            "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 384, "seed": 0},
+            # Ollama counts thinking and final answer tokens against the same cap.
+            "options": {
+                "temperature": 0, "num_ctx": 4096, "num_predict": self.num_predict, "seed": 0
+            },
             "keep_alive": 0,
         }
         if self.think is not None:

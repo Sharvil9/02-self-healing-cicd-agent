@@ -1,0 +1,50 @@
+{
+  "observed_on": "2026-11-27",
+  "original_commit": "ba5ce11629c76a18f81e08583d572b719ad3e0e6",
+  "ollama": {
+    "endpoint": "http://127.0.0.1:11434",
+    "server_version": "0.32.6",
+    "initial_loaded_models": [],
+    "model": "deepseek-r1-14b:latest",
+    "digest": "f4b756aa6a5107c7c21ce9e5f2e7ceadceaafa3fb0de9df5cc0908589fccf6fa",
+    "basename": "DeepSeek-R1-Distill-Qwen",
+    "architecture": "qwen2",
+    "format": "gguf",
+    "parameters": 14770033664,
+    "quantization": "Q4_K_M",
+    "installed_bytes": 8988110250,
+    "model_context_limit": 131072,
+    "capabilities": ["tools", "thinking", "completion"]
+  },
+  "host": {
+    "chip": "Apple M5",
+    "unified_memory_bytes": 25769803776,
+    "memory_pressure_free_percent_before": 80,
+    "swap_used_bytes_before": 0
+  },
+  "memory_samples": [
+    {
+      "run": "m02-deepseek-r1-14b-run-01-existing-adapter",
+      "reported_loaded_bytes": 9459613039,
+      "reported_vram_bytes": 9459613039,
+      "context_tokens": 4096,
+      "memory_pressure_free_percent": 27
+    },
+    {
+      "run": "m02-deepseek-r1-14b-run-02-final-answer",
+      "reported_loaded_bytes": 9897561292,
+      "reported_vram_bytes": 9897561292,
+      "context_tokens": 4096,
+      "memory_pressure_free_percent": 30,
+      "swap_used_bytes": 0
+    }
+  ],
+  "validator": {
+    "docker_context": "orbstack",
+    "engine": "orbstack",
+    "engine_version": "29.8.2",
+    "image": "self-healing-ci-validator:m02",
+    "image_id": "sha256:dbbd75b2f6343c65c759a3be758b478a4b5dd71cf84a44f2ba60d32e84dd5f62",
+    "image_platform": "linux/arm64"
+  }
+}
