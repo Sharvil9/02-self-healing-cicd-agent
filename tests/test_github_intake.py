@@ -44,7 +44,9 @@ def test_authorization_and_output_are_checked_before_network(monkeypatch, tmp_pa
     authorize.assert_not_called()
 
 
-def test_cli_bridges_metadata_and_discards_sensitive_evidence(monkeypatch, tmp_path, capsys):
+def test_cli_reproduces_without_selecting_a_model_and_hides_sensitive_evidence(
+    monkeypatch, tmp_path, capsys
+):
     monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY", "example/sample")
     monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY_ID", "17")
     authorize = Mock(return_value=object())
@@ -65,31 +67,26 @@ def test_cli_bridges_metadata_and_discards_sensitive_evidence(monkeypatch, tmp_p
 
     def loop(snapshot, model, **kwargs):
         assert (snapshot / "src/app.py").read_bytes() == source["src/app.py"]
-        assert model.model == "deepseek-r1-14b:latest"
+        assert model is None
         assert kwargs["ci_failure"] == evidence and kwargs["expected_failed_count"] == 1
         return {
-            "outcome": "verified", "original_preserved": True, "ci_reproduced": True,
-            "ci_baseline_failed_count": 1, "counters": {"attempts": 1}, "duration_seconds": 0.2,
+            "outcome": "blocked", "original_preserved": True, "ci_reproduced": True,
+            "ci_baseline_failed_count": 1, "counters": {"attempts": 0}, "duration_seconds": 0.2,
             "baseline": {**validation, "passed": False, "exit_code": 1},
-            "attempts": [{
-                "candidate": {"patch": "sensitive canary", "changed_paths": ["src/app.py"]},
-                "validation": validation,
-            }],
-            "rejected_proposals": [],
-            "inference": [{"refusal": None, "duration_seconds": 0.1,
-                           "raw_response": "sensitive canary", "request_json": "sensitive canary"}],
-            "history": [{"to_state": "verified", "reason": "sensitive canary"}],
+            "attempts": [], "rejected_proposals": [], "inference": [],
+            "history": [{"to_state": "blocked", "reason": "sensitive canary"}],
         }
 
     monkeypatch.setattr(github_intake, "repair_repository", loop)
     output = tmp_path / "report.json"
-    assert invoke(output) == 0
+    assert invoke(output) == 1
     assert "sensitive canary" not in output.read_text() + capsys.readouterr().out
     result = json.loads(output.read_text())
-    assert result["github"]["run_id"] == 101 and result["outcome"] == "verified"
-    assert result["attempts"][0]["validation"]["cleanup_confirmed"]
-    assert result["attempts"][0]["policy_admitted"]
-    assert len(result["attempts"][0]["patch_sha256"]) == 64
+    assert result["github"]["run_id"] == 101 and result["outcome"] == "blocked"
+    assert result["baseline"]["cleanup_confirmed"]
+    assert result["failure_stage"] == "model_unselected"
+    assert result["ci_reproduced"] is True and result["model"] is None
+    assert result["attempts"] == []
     assert output.stat().st_mode & 0o777 == 0o600
     authorize.assert_called_once_with(17)
     load.assert_called_once_with("example/sample", 101)

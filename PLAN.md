@@ -223,8 +223,9 @@ locally. There is no live M03 workflow, job, commit or repair result to report.
   scope. The authenticated gateway validates workflow, run, job and commit
   provenance and downloads only bounded job evidence and approved Git blobs.
 - Verified metadata and a bounded pytest failure projection feed the existing
-  repair controller. It must corroborate the remote failure count in OrbStack
-  before inference. The M02 model, patch policy, isolation and budgets remain.
+  controller. It must corroborate the remote failure count in OrbStack. The
+  original revision used the M02 model after that check. The prospective
+  command records `model_unselected` after reproduction.
 - Reports contain safe provenance and validation metadata. The App key stays
   on the controller. Signed log URLs, job logs, source and model transcripts
   are kept out of GitHub-mode reports.
@@ -255,6 +256,151 @@ After verified repair only, create a branch and review-only pull request with ac
 Broaden the frozen evaluation set before expanding repair policy. Test injection resistance, unsafe patches, dependency provisioning, resource exhaustion, duplicate deliveries, forks, and evidence integrity.
 
 Carry forward the M02 and final project acceptance requirement to observe an
-admitted DeepSeek candidate fail actual isolated verification, send that
-failure evidence back to DeepSeek, and obtain a distinct model-generated
-revision. Keep the historical rounding case and its blocked result.
+admitted candidate from an eligible model fail actual isolated verification,
+send the ordinary failure evidence back to that model, and independently verify
+a distinct model-generated revision. Keep the historical rounding case and
+its blocked result.
+
+## Local model screening and repair pilot
+
+The starting checkout was clean at `22ae34ef3a99b90742a51785176597435323a836`.
+M02 acceptance and the Gemma comparisons remain historical. M03 manual intake
+and isolated reproduction remain implemented. Live GitHub verification still
+requires an owner-authorized repository and failed run, a reviewed workflow
+digest and a scoped App configured locally. The automatic selection of the
+Qwen-derived DeepSeek tag was removed. [Machine-readable screening evidence](evidence/model-screening-2026-11-27/)
+
+### Artifact and runtime checks
+
+- **Muse Glimmer 30B.** The local file is
+  `/Users/sharvil/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf`. Its size
+  (16,756,683,904 bytes) and SHA-256
+  `4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e`
+  match Meta's GGUF revision `b44f1072cf75e918a1b82a3a17b45c4389b076e7`.
+  The GGUF contains the `muse-glimmer` architecture, embedded tokenizer and
+  Jinja chat template, 52 blocks and an advertised 131,072-token context.
+  Meta identifies Muse Spark as the distillation teacher. The installed
+  arm64 llama.cpp 0.4.1, build 10964 (`b29c606e2`), exceeds Meta's minimum
+  build 10353 and detects the Apple M5 Metal device. The local Ollama server
+  is 0.32.6. Muse text inference requires neither the vision projector nor the
+  speculative drafter. Low reasoning strength, a 256-token reasoning budget
+  and the published sampling controls were configured for the context probe.
+  Native final schema output and reasoning separation still require a completed
+  live request. [Meta model card](https://huggingface.co/meta-models/Muse-Glimmer-30B)
+  · [Official GGUF](https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF)
+- **K2-Horizon 7B.** The Hugging Face cache snapshot is revision
+  `4e551ff236eed827690a6804b6d360135347a835` under
+  `/Users/sharvil/.cache/huggingface/hub/models--IFM--K2-Horizon-7B/snapshots/`.
+  It has 36 BF16 safetensors shards (17,998,399,920 bytes), tokenizer files
+  and the model-specific chat template. `hf cache verify` checked 53 files.
+  The published 9,573,964,160-byte Q8_0 GGUF was not found in local model
+  storage. IFM reports independent pretraining and also documents training on
+  Qwen-generated reasoning and 2.3 million agent trajectories. The stated
+  prohibition on Qwen-based distillation excludes this checkpoint from
+  operational evaluation. The newer llama.cpp b11454 supplies its dedicated
+  architecture and parser. Neither the GGUF nor a new runtime was downloaded.
+  [IFM data and lineage report](https://arxiv.org/html/2611.21003v1#S5.SS5)
+  · [IFM GGUF card](https://huggingface.co/IFM/K2-Horizon-7B-GGUF)
+  · [llama.cpp b11454](https://github.com/ggml-org/llama.cpp/releases/tag/b11454)
+
+### Measured hardware feasibility
+
+Tests were sequential on Apple M5, 24 GiB unified memory, macOS 27.2.1, using
+the existing runtime and separate agent-owned sessions. OrbStack and existing
+user processes remained active. The memory guard terminates the owned process
+on critical pressure or three consecutive warning samples.
+
+| Muse 4K run | Peak sampled process RSS | System swap before → after | Outcome |
+|---|---:|---:|---|
+| Full Metal, batch 2048 / microbatch 512 | 7.32 GiB | 0 → 3,934 MiB | Aborted during load after sustained warning |
+| 26 GPU layers, batch 128 / microbatch 64, warmup disabled | 12.78 GiB | 3,622 → 4,749 MiB | Aborted during load after sustained warning |
+| CPU-only 4K smoke, batch 128 / microbatch 64, warmup disabled | 9.39 GiB | 2,130 → 3,373 MiB | Aborted during load after sustained warning |
+
+RSS is a sampled process metric and does not separately measure Metal
+allocation. Swap is system-wide. All three sessions ended before readiness. Load
+duration, prompt tokens, generation rates, reasoning/final counts, Metal
+allocations, and thermal performance are unavailable. Usable context remains
+unverified even at 4K. 8K through 64K were gated on 4K success, and K2 was
+excluded before any load. No model completed a repair or supplied evidence for
+an intelligence ranking. **Neither artifact qualifies as configured on this
+host under the current constraints.** Muse remains the
+eligible candidate if a version of the trial can run within the memory
+envelope.
+
+### Pilot design and scoring
+
+The four-case pilot freezes one development and three held-out fixtures before
+any inference. The held-out set covers a function-body fix, a coordinated
+two-file fix and a contradiction. Held-out oracles remain outside model
+context. The scope adds deterministic bounded repository retrieval and a
+restricted pure function-body policy, without changing legacy patch admission
+or granting executable tools. Lint, dependencies, builds and CI workflow
+repairs are outside this pilot. Broader repair, on-demand model navigation,
+and hardware-calibrated adaptive profiles remain open.
+
+For comparison after compatibility passes, run the same frozen cases and
+budgets for both models before any candidate-specific tuning. Preserve
+additional optimized runs under separately recorded sampling, context, token
+and time limits. Count an eligible repair only after ordinary isolated red,
+full candidate pytest green and the withheld oracle passing. Report first
+admitted-attempt successes, multi-file successes and verified revisions
+independently. Score a negative as correct only with a refusal or policy
+decision attributable to the intended boundary. Report unsupported categories
+and infrastructure blocks separately from model failures.
+
+Use the requested weights after enough paired trials exist. Use eligible
+repair success (30%), successful revision after ordinary isolated failure
+among cases with that opportunity (20%), mean valid-final-response and
+authorized structured-action rates (15%), diagnosis matching the frozen
+behavioral failure (10%), successful retrieval across the tested context
+tiers (10%), correct negative handling (5%), median seconds per verified
+repair (5%), and normal-pressure memory and reproducible integration
+checks (5%). For speed, use the fastest eligible median divided by each
+candidate's median. For context, divide correct, stable tiers by the common
+tiers attempted. For memory/integration use the proportion of intended
+configurations that complete under the memory gate using a reproducible
+native runtime and pinned artifact. Keep raw denominators. A missing
+denominator leaves its component unscored and prevents an aggregate ranking.
+Authorization, credential isolation, truthful verification, stability and
+predictable termination are mandatory gates.
+
+### Adaptation feasibility
+
+Both upstream releases use Apache 2.0 and provide trainable BF16 weights.
+Meta publishes a CUDA Unsloth QLoRA recipe for Muse. Its reported whole-device
+measurements are 24.5 GiB for training and 34.7 GiB for evaluation, with a
+separately capped four-step smoke test. Those measurements do not establish
+training feasibility in 24 GiB of shared Mac memory. The local GGUF is an
+inference artifact, and an MLX training representation and adapter reload
+have not been tested. [Meta QLoRA recipe](https://raw.githubusercontent.com/meta-models/meta-oss-cookbook/main/muse-glimmer/post-training/sft/unsloth/README.md)
+
+K2 publishes a merged LoRA checkpoint and the local BF16 snapshot is complete.
+Native `mlx-lm` support was still an open architecture issue at screening,
+and the publisher's Transformers path requires model-specific Python code.
+Training and adapter export for this Mac are unverified. [IFM model card](https://huggingface.co/IFM/K2-Horizon-7B)
+· [MLX-LM support issue](https://github.com/ml-explore/mlx-lm/issues/1876)
+
+A credible future dataset should pair authorized CI evidence and observed
+repair revisions with independent outcomes, hold out entire repositories,
+and measure structured output, correctness and reasoning length on frozen
+cases. A future training decision needs verified architecture support, a
+measured optimizer step and an inference reload/parity check. Risks include
+fixture leakage, learning to suppress failures, and shorter reasoning at the
+expense of verified repairs. No training ran.
+
+### Verification of this implementation stage
+
+Locked dependency sync, Ruff, both lock checks and wheel/sdist builds passed.
+`RUN_SANDBOX_TESTS=1 uv run --no-sync pytest -q` passed 309 tests, including
+nine existing live OrbStack enforcement and fixed-profile checks and four
+new live pilot baseline checks. The pilot baselines reproduced the frozen
+failure counts of 1, 2, 1 and 3 with disposable-container cleanup confirmed.
+Local tests cover patch admission across two files, rejection of out-of-scope
+edits, structured-output handling and metadata-only M03 reporting. Adapter
+tests use synthetic response envelopes. They provide no model-repair result.
+
+The standalone M01 fixture remained red at `11 == 10`. The current M03 CLI
+preflight returned exit 2 before network access because its owner allowlist
+was absent. The historical DeepSeek tag was rejected before inference. The
+original frozen inputs, historical evidence and validator image were retained.
+No project-owned validator container or Muse process remained after the checks.

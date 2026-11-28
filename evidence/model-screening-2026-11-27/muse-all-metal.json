@@ -1,0 +1,99 @@
+{
+  "host": {
+    "model_identifier": "Mac17,4",
+    "cpu": "Apple M5",
+    "unified_memory_bytes": 25769803776,
+    "macos": "27.2.1"
+  },
+  "baseline_project_commit": "22ae34ef3a99b90742a51785176597435323a836",
+  "screening_date": "2026-11-27",
+  "artifact": {
+    "model": "muse-glimmer-30b-q4-k-m",
+    "artifact": "/Users/sharvil/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf",
+    "artifact_bytes": 16756683904,
+    "sha256": "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e",
+    "runtime": "version: 0.4.1 (build 10964, commit b29c606e2)\nbuilt with AppleClang 21.0.0.21000334 for Darwin arm64",
+    "artifact_revision": "b44f1072cf75e918a1b82a3a17b45c4389b076e7",
+    "reasoning_style": "low",
+    "reasoning_budget": 256,
+    "max_tokens": 512,
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 64,
+    "seed": 208
+  },
+  "requested_runtime_settings": {
+    "gpu_layers": "all",
+    "batch_size": 2048,
+    "microbatch_size": 512,
+    "warmup": true,
+    "flash_attention": "on",
+    "parallel_slots": 1,
+    "context_shift": false,
+    "reasoning_format": "deepseek"
+  },
+  "outcome": "blocked_before_runtime_ready",
+  "process_reaped": true,
+  "peak_sampled_rss_bytes": 7854620672,
+  "prompt_processed": false,
+  "repair_cases_executed": 0,
+  "runtime_probe": {
+    "context": 4096,
+    "cache_type": "f16",
+    "before": {
+      "process_rss_bytes": null,
+      "pressure_level": 1,
+      "swap": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+    },
+    "interrupted_for_memory_pressure": true,
+    "error": "server exited with status -15",
+    "runtime_lines": [],
+    "samples": [
+      {
+        "process_rss_bytes": 311296,
+        "pressure_level": 1,
+        "swap": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+      },
+      {
+        "process_rss_bytes": 2167865344,
+        "pressure_level": 1,
+        "swap": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+      },
+      {
+        "process_rss_bytes": 7854620672,
+        "pressure_level": 1,
+        "swap": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+      },
+      {
+        "process_rss_bytes": 7846559744,
+        "pressure_level": 1,
+        "swap": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+      },
+      {
+        "process_rss_bytes": 6911164416,
+        "pressure_level": 1,
+        "swap": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+      },
+      {
+        "process_rss_bytes": 4074143744,
+        "pressure_level": 2,
+        "swap": "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+      },
+      {
+        "process_rss_bytes": 2712911872,
+        "pressure_level": 2,
+        "swap": "total = 2048.00M  used = 1049.88M  free = 998.12M  (encrypted)"
+      },
+      {
+        "process_rss_bytes": 2633465856,
+        "pressure_level": 2,
+        "swap": "total = 3072.00M  used = 2690.62M  free = 381.38M  (encrypted)"
+      }
+    ],
+    "after": {
+      "process_rss_bytes": null,
+      "pressure_level": 2,
+      "swap": "total = 5120.00M  used = 3934.12M  free = 1185.88M  (encrypted)"
+    }
+  }
+}

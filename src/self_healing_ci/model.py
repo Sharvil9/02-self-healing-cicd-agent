@@ -129,14 +129,34 @@ def _canonical_candidate(
     *,
     rationale: str,
     model: str,
+    max_edits: int = 1,
 ) -> PatchCandidate:
     """Build a diff only after exact model-selected source matching."""
 
-    if not isinstance(edits, list) or len(edits) != 1:
-        raise ValueError("a proposal requires exactly one edit")
+    if not isinstance(edits, list) or not 1 <= len(edits) <= max_edits:
+        message = (
+            "a proposal requires exactly one edit" if max_edits == 1
+            else f"a proposal requires between one and {max_edits} edits"
+        )
+        raise ValueError(message)
     if sources is None:
         raise ValueError("source context is required to construct a candidate")
-    edit = edits[0]
+    patches: dict[str, str] = {}
+    for edit in edits:
+        path, patch = _exact_replacement_diff(edit, sources)
+        if path in patches:
+            raise ValueError("a proposal may edit each file only once")
+        patches[path] = patch
+    paths = tuple(sorted(patches))
+    return PatchCandidate(
+        patch="".join(patches[path] for path in paths),
+        changed_paths=paths,
+        rationale=rationale,
+        producer=model,
+    )
+
+
+def _exact_replacement_diff(edit: object, sources: dict[str, str]) -> tuple[str, str]:
     if not isinstance(edit, dict) or set(edit) != {"path", "expected", "replacement"}:
         raise ValueError("edit fields must match the exact replacement schema")
     path = edit["path"]
@@ -167,12 +187,7 @@ def _canonical_candidate(
     )
     if not patch:
         raise ValueError("edit did not produce a source change")
-    return PatchCandidate(
-        patch=patch,
-        changed_paths=(path,),
-        rationale=rationale,
-        producer=model,
-    )
+    return path, patch
 
 
 def parse_response(

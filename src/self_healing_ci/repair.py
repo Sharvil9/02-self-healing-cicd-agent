@@ -6,14 +6,17 @@ import hashlib
 import json
 import tempfile
 import time
-from dataclasses import asdict, replace
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from .ci_logs import pytest_failure_count, pytest_failure_counts, pytest_pass_count
 from .contracts import FailureEvidence, PatchCandidate
 from .isolation import SandboxSpec, ValidationRequest
+from .llama_model import LlamaMalformedResponse
 from .model import ModelError
-from .patches import PatchRejected, apply_repair_candidate
+from .patches import PatchRejected, apply_pilot_candidate, apply_repair_candidate
+from .repository_context import RepositoryContext
 from .sandbox import DockerValidator
 from .state import RepairBudget, RepairBudgetExceeded, RepairRun, RepairState
 from .workspace import hashes, read_snapshot, write_snapshot
@@ -33,6 +36,21 @@ RETRY_GUIDANCE = (
     "\nIf a safe repair exists, propose one replacement against the original source context. "
     "If no safe repair exists, return edits=[] and a nonempty refusal explaining why."
 )
+PILOT_RETRY_GUIDANCE = (
+    "\nIf a safe repair exists, propose the complete set of replacements against the original "
+    "source, with one exact edit per file. Otherwise use edits=[] and explain the refusal."
+)
+# Six 15-second Docker control calls plus the 2-second attach reap.
+VALIDATION_CONTROL_SECONDS = 92
+
+
+@dataclass(frozen=True, slots=True)
+class PilotRepair:
+    """Controller-owned settings accepted only by the frozen local evaluator."""
+
+    expected_failures: int
+    deadline_seconds: int
+    functions: Mapping[str, frozenset[str]]
 
 
 def repair_repository(
@@ -46,6 +64,7 @@ def repair_repository(
     spec: SandboxSpec | None = None,
     ci_failure: FailureEvidence | None = None,
     expected_failed_count: int | None = None,
+    pilot: PilotRepair | None = None,
 ) -> dict:
     """Return evidence; never write to the original repository or retry transport failures."""
     if ci_failure is not None and (
@@ -54,13 +73,15 @@ def repair_repository(
         or expected_failed_count <= 0
     ):
         raise ValueError("GitHub repair requires a verified run and ordinary pytest failure count")
+    if pilot is not None and (ci_failure is not None or pilot.expected_failures <= 0 or not oracle):
+        raise ValueError("pilot repair requires a frozen local failure and its independent oracle")
     started = time.monotonic()
     run = RepairRun(
         ci_failure.delivery_id if ci_failure else "local-evaluation", budget or RepairBudget()
     )
     report: dict = {
         "schema": 1,
-        "model": model.model,
+        "model": model.model if model is not None else None,
         "attempts": [],
         "inference": [],
         "rejected_proposals": [],
@@ -71,7 +92,7 @@ def repair_repository(
         json.dumps(report["original_sha256"], sort_keys=True).encode()
     ).hexdigest()
     revision = ci_failure.commit_sha if ci_failure else snapshot_digest
-    commands = (CI_PYTEST if ci_failure else PYTEST,)
+    commands = (CI_PYTEST if ci_failure or pilot else PYTEST,)
     sentinel = PatchCandidate("baseline (no patch)", (), "capture failure", "controller")
     spec = spec or SandboxSpec(
         wall_timeout_seconds=20,
@@ -80,10 +101,21 @@ def repair_repository(
         max_output_bytes=32_768,
     )
 
+    def time_left() -> float:
+        return pilot.deadline_seconds - (time.monotonic() - started)
+
     def validate(snapshot, candidate, selected_commands):
+        execution = spec
+        if pilot:
+            remaining = int(time_left() - VALIDATION_CONTROL_SECONDS)
+            if remaining <= 0:
+                raise RuntimeError("pilot deadline cannot reserve bounded validation and cleanup")
+            execution = replace(
+                spec, wall_timeout_seconds=min(spec.wall_timeout_seconds, remaining)
+            )
         run.consume_tool_call()
         return validator_factory(snapshot, image=image).validate(
-            ValidationRequest(revision, candidate, selected_commands, spec)
+            ValidationRequest(revision, candidate, selected_commands, execution)
         )
 
     try:
@@ -97,17 +129,19 @@ def repair_repository(
             local_log = failure.stdout + "\n" + failure.stderr
             reproduced = True
             baseline_test_count = None
-            if ci_failure:
+            if ci_failure or pilot:
                 counts = pytest_failure_counts(local_log)
                 local_failures = None if counts is None else counts[0]
                 baseline_test_count = None if counts is None else sum(counts)
-                reproduced = counts is not None and local_failures == expected_failed_count
-                report["ci_baseline_failed_count"] = local_failures
-                report["ci_baseline_test_count"] = baseline_test_count
-                report["ci_reproduced"] = (
-                    reproduced and failure.exit_code == 1
-                    and not failure.timed_out and not failure.output_limited
-                )
+                expected = pilot.expected_failures if pilot else expected_failed_count
+                reproduced = counts is not None and local_failures == expected
+                if ci_failure:
+                    report["ci_baseline_failed_count"] = local_failures
+                    report["ci_baseline_test_count"] = baseline_test_count
+                    report["ci_reproduced"] = (
+                        reproduced and failure.exit_code == 1
+                        and not failure.timed_out and not failure.output_limited
+                    )
             if (
                 failure.passed
                 or failure.exit_code != 1
@@ -116,7 +150,13 @@ def repair_repository(
             ):
                 run.transition(RepairState.BLOCKED, "baseline must be an ordinary pytest failure")
             elif not reproduced:
-                run.transition(RepairState.BLOCKED, "isolated baseline did not reproduce CI")
+                reason = (
+                    "isolated baseline did not reproduce CI" if ci_failure
+                    else "isolated baseline failure count differed"
+                )
+                run.transition(RepairState.BLOCKED, reason)
+            elif model is None:
+                run.transition(RepairState.BLOCKED, "no model approved for this repair mode")
             else:
                 run.transition(RepairState.TRIAGED, "isolated baseline failure captured")
             feedback = ""
@@ -126,6 +166,19 @@ def repair_repository(
                 for name, data in original.items()
                 if name.endswith(".py") and name.startswith(("src/", "tests/"))
             }
+            if pilot:
+                context = RepositoryContext(original)
+                selected = context.select(local_log)
+                # Exact hunk offsets require the full revealed file. Skip files for
+                # which the selector could only provide a partial excerpt.
+                sources = {
+                    item.path: item.text for item in selected
+                    if item.start_line == 1 and item.text == sources[item.path]
+                }
+                report["repository_context_paths"] = list(sources)
+                report["invalid_responses"] = []
+            retry_guidance = PILOT_RETRY_GUIDANCE if pilot and pilot.functions else RETRY_GUIDANCE
+            seen_patches: set[str] = set()
             if ci_failure:
                 evidence = replace(
                     ci_failure,
@@ -146,7 +199,29 @@ def repair_repository(
                     run.transition(RepairState.EXHAUSTED, "repair attempt budget exhausted")
                     break
                 run.consume_model_call()
-                response = model.repair(evidence, sources, feedback=feedback)
+                if pilot:
+                    try:
+                        response = model.repair(
+                            evidence, sources, feedback=feedback,
+                            remaining_seconds=time_left() - VALIDATION_CONTROL_SECONDS,
+                        )
+                    except LlamaMalformedResponse as error:
+                        if (
+                            report["invalid_responses"]
+                            or run.model_calls_used >= run.budget.max_model_calls
+                        ):
+                            raise
+                        report["invalid_responses"].append({
+                            "error": str(error), "response": error.raw_response,
+                            "request_json": error.request_json,
+                        })
+                        feedback = (
+                            feedback
+                            + "\nReturn one complete final JSON object matching the schema."
+                        )[-16_000:]
+                        continue
+                else:
+                    response = model.repair(evidence, sources, feedback=feedback)
                 report["inference"].append(asdict(response))
                 if response.refusal is not None:
                     run.transition(RepairState.REJECTED, response.refusal)
@@ -154,11 +229,18 @@ def repair_repository(
                 candidate = response.candidate
                 if candidate is None:
                     raise ValueError("model returned neither candidate nor refusal")
+                if pilot and candidate.patch in seen_patches:
+                    run.transition(RepairState.EXHAUSTED, "model repeated an equivalent patch")
+                    break
+                seen_patches.add(candidate.patch)
                 run.consume_tool_call()
                 workspace = root / f"attempt-{run.model_calls_used}"
                 write_snapshot(original, workspace)
                 try:
-                    apply_repair_candidate(workspace, candidate)
+                    if pilot and pilot.functions:
+                        apply_pilot_candidate(workspace, candidate, pilot.functions)
+                    else:
+                        apply_repair_candidate(workspace, candidate)
                 except PatchRejected as error:
                     report["rejected_proposals"].append(
                         {
@@ -169,10 +251,12 @@ def repair_repository(
                     feedback = (
                         "Previous proposed patch was rejected before execution: "
                         + str(error)
-                        + RETRY_GUIDANCE
+                        + retry_guidance
                     )[-16_000:]
                     continue
                 after = hashes(read_snapshot(workspace))
+                if after.keys() != report["original_sha256"].keys():
+                    raise PatchRejected("patch changed the source file inventory")
                 changed = {name for name in after if after[name] != report["original_sha256"][name]}
                 if changed != set(candidate.changed_paths):
                     raise PatchRejected("actual modified files differ from declared paths")
@@ -189,7 +273,7 @@ def repair_repository(
                     run.transition(RepairState.BLOCKED, "validator resource limit exceeded")
                     break
                 candidate_log = validation.stdout + "\n" + validation.stderr
-                if ci_failure:
+                if ci_failure or pilot:
                     if validation.passed:
                         passing = pytest_pass_count(candidate_log)
                         if passing is None or passing != baseline_test_count:
@@ -204,10 +288,15 @@ def repair_repository(
                                 RepairState.BLOCKED, "candidate did not return a pytest failure"
                             )
                             break
-                        candidate_log = f"Isolated pytest reported {failing} failed test(s)."
+                        if ci_failure:
+                            candidate_log = f"Isolated pytest reported {failing} failed test(s)."
                 if validation.passed and oracle:
                     # Separate process; oracle never enters model feedback or source context.
-                    oracle_result = validate(workspace, candidate, (("python", "-c", oracle),))
+                    oracle_command = ("python", "-c", oracle)
+                    if pilot:
+                        code = "import sys\nsys.path.append('/work/src')\n" + oracle
+                        oracle_command = ("python", "-I", "-B", "-c", code)
+                    oracle_result = validate(workspace, candidate, (oracle_command,))
                     entry["oracle"] = asdict(oracle_result)
                     if not oracle_result.passed:
                         run.transition(RepairState.REJECTED, "withheld behavioral oracle failed")
@@ -224,7 +313,7 @@ def repair_repository(
                         + candidate.patch
                         + "\nActual isolated verification:\n"
                         + (candidate_log if ci_failure else validation.stdout + validation.stderr)
-                        + RETRY_GUIDANCE
+                        + retry_guidance
                     )[-16_000:]
                     run.transition(RepairState.TRIAGED, "isolated validation still fails")
     except RepairBudgetExceeded as error:

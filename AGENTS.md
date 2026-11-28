@@ -8,10 +8,11 @@ controlled Python fixtures: local Ollama inference, deterministic patch
 admission, and a Docker validator. M03 connects that loop to manually selected
 GitHub Actions failure evidence through a read-only GitHub App.
 
-The project owner's primary model is the installed `deepseek-r1-14b:latest`.
-Use the existing loopback-only Ollama endpoint and the OrbStack Docker context
-for local repair evidence. Verify the exact tag and digest before evaluation.
-Keep the installed model and validator image when they match the evidence plan.
+Model selection is open. Preserve the DeepSeek and Gemma results as historical
+evidence. The prospective lineage gate excludes Qwen weights, derivatives and
+Qwen-based distillation. Bind new trials to a reviewed artifact SHA-256 and use
+native loopback inference with sequential loads. Keep existing user-owned
+models, processes and OrbStack resources.
 
 M02 permits an existing `src/*.py` function's return expression to change in a
 disposable copy only. It does not install target dependencies, run arbitrary
@@ -39,9 +40,11 @@ containers. Run it before describing validator controls as verified:
 
     RUN_SANDBOX_TESTS=1 uv run pytest tests/test_sandbox.py -q
 
-The M02 frozen model evaluation is an evidence-producing command, not a unit
-test. It needs a locally running Ollama endpoint, a cached allowed model, and
-the prebuilt validator image. It must never fall back to host execution.
+The M02 and Muse model evaluations produce evidence separately from unit tests.
+Use the pinned validator in OrbStack for candidate code. The frozen local
+pilot alone permits bounded edits to allowlisted, existing Python function
+bodies. New evidence must identify the artifact, controller, frozen inputs
+and terminal outcome. Candidate execution stays in the container.
 
 ## Trust and execution boundaries
 
@@ -77,9 +80,9 @@ the prebuilt validator image. It must never fall back to host execution.
   the path setting. Keep keys, tokens, signed log URLs, private snapshots and
   raw job logs out of reports and Git. The repair command uses the metadata-only
   report for GitHub intake.
-- M03 supports manual reads and disposable verification. Branch publishing,
-  PR creation, workflow writes, merges, deployments and approvals are out of
-  scope. A later event receiver needs signature verification and deduplication.
+- M03 supports manual reads and disposable baseline reproduction. Model repair
+  is gated on prospective model approval. Branch publishing, PR creation,
+  workflow writes, merges, deployments and approvals remain deferred.
 
 ## Evidence vocabulary
 

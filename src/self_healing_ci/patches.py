@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -371,4 +372,115 @@ def apply_repair_candidate(snapshot: Path, candidate: PatchCandidate) -> None:
     changes = _prepared_changes(snapshot, candidate)
     for _, original, replacement, _ in changes:
         _validate_m02_return_scope(original, replacement)
+    _write_changes(changes)
+
+
+_PILOT_STATEMENTS = (ast.Assign, ast.For, ast.If, ast.Return, ast.Continue, ast.Break)
+_PILOT_EXPRESSIONS = (
+    ast.Name, ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Subscript, ast.Slice,
+    ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp, ast.IfExp, ast.Call,
+)
+_PILOT_OPERATORS = (
+    ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod,
+    ast.UAdd, ast.USub, ast.Not, ast.And, ast.Or,
+    ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn,
+)
+_PILOT_BUILTINS = _PURE_BUILTINS | {"range", "sorted"}
+
+
+def _pilot_statements(function: ast.FunctionDef) -> list[ast.stmt]:
+    if ast.get_docstring(function) is not None:
+        return function.body[1:]
+    return function.body
+
+
+def _pilot_regions(source: str, allowed: frozenset[str]):
+    tree = ast.parse(source)
+    encoded = source.encode()
+    starts = [0]
+    starts.extend(index + 1 for index, byte in enumerate(encoded) if byte == ord("\n"))
+    outside = []
+    bodies = {}
+    cursor = 0
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef) or node.name not in allowed:
+            continue
+        body = _pilot_statements(node)
+        if node.name in bodies or not body or node.decorator_list:
+            raise PatchRejected("pilot scope requires unique undecorated function bodies")
+        start = starts[body[0].lineno - 1]
+        end = starts[body[-1].end_lineno - 1] + body[-1].end_col_offset
+        if encoded[start:start + body[0].col_offset].strip():
+            raise PatchRejected("pilot function body must start on its own line")
+        outside.append(encoded[cursor:start])
+        bodies[node.name] = (node, body)
+        cursor = end
+    return (*outside, encoded[cursor:]), bodies
+
+
+def _validate_pilot_body(function: ast.FunctionDef, statements: list[ast.stmt]) -> None:
+    body = ast.Module(body=statements, type_ignores=[])
+    parameters = _function_parameters(ast.Module(body=[function], type_ignores=[]))
+    locals_ = parameters | {
+        node.id for node in ast.walk(body)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
+    if any(name.startswith("__") or name in _PILOT_BUILTINS for name in locals_):
+        raise PatchRejected("pilot function has a reserved local name")
+    calls = set()
+    for node in ast.walk(body):
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in _PILOT_BUILTINS:
+                raise PatchRejected("pilot function may call only approved pure builtins")
+            if node.keywords:
+                raise PatchRejected("pilot builtin calls require positional arguments")
+            calls.add(node.func)
+        if isinstance(node, ast.Name) and node not in calls and node.id not in locals_:
+            raise PatchRejected("pilot function may read only local names")
+        if isinstance(node, ast.Constant) and type(node.value) not in (
+            int, float, str, bool, type(None)
+        ):
+            raise PatchRejected("pilot function contains an unsupported literal")
+        if isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load):
+            raise PatchRejected("pilot function may modify only local variable bindings")
+        if isinstance(node, ast.Dict) and None in node.keys:
+            raise PatchRejected("pilot function does not permit dictionary unpacking")
+        if isinstance(node, (ast.Tuple, ast.List)) and not isinstance(node.ctx, ast.Load):
+            raise PatchRejected("pilot function requires simple assignment targets")
+        if not isinstance(
+            node,
+            (
+                ast.Module, ast.Load, ast.Store,
+                *_PILOT_STATEMENTS, *_PILOT_EXPRESSIONS, *_PILOT_OPERATORS,
+            ),
+        ):
+            raise PatchRejected(f"pilot function contains unsupported {type(node).__name__}")
+
+
+def apply_pilot_candidate(
+    snapshot: Path, candidate: PatchCandidate, allowed_functions: Mapping[str, frozenset[str]]
+) -> None:
+    """Admit bounded pure function-body edits only in manifest-authorized files."""
+    changes = _prepared_changes(snapshot, candidate)
+    for path, original, replacement, _ in changes:
+        relative = path.relative_to(snapshot.resolve()).as_posix()
+        allowed = allowed_functions.get(relative, frozenset())
+        if not allowed:
+            raise PatchRejected(f"file has no authorized pilot function bodies: {relative}")
+        try:
+            before, old_bodies = _pilot_regions(original, allowed)
+            after, new_bodies = _pilot_regions(replacement, allowed)
+        except SyntaxError as error:
+            raise PatchRejected("pilot candidate must remain valid Python") from error
+        if before != after or set(old_bodies) != allowed or set(new_bodies) != allowed:
+            raise PatchRejected("pilot candidate changed bytes outside authorized function bodies")
+        semantic_change = False
+        for name, (function, body) in new_bodies.items():
+            old = ast.Module(body=old_bodies[name][1], type_ignores=[])
+            new = ast.Module(body=body, type_ignores=[])
+            if ast.dump(old) != ast.dump(new):
+                _validate_pilot_body(function, body)
+                semantic_change = True
+        if not semantic_change:
+            raise PatchRejected("pilot candidate must change function behavior")
     _write_changes(changes)

@@ -10,7 +10,6 @@ from pathlib import Path
 
 from .github_gateway import GitHubActionsGateway, GitHubProfile
 from .github_http import GitHubError, GitHubHTTP
-from .model import PRIMARY_MODEL, OllamaBackend
 from .ports import GitHubGateway
 from .repair import repair_repository
 from .state import RepairBudget
@@ -47,6 +46,8 @@ def _repair_summary(result: dict) -> dict:
         error_kind = "isolated_baseline"
     elif not reproduced:
         error_kind = "ci_failure_not_reproduced"
+    elif result.get("model") is None and result["outcome"] == "blocked":
+        error_kind = "model_unselected"
     elif result["outcome"] == "blocked":
         error_kind = "repair_or_validator"
     return {
@@ -105,7 +106,7 @@ def _run(repository: str, run_id: int, profile: GitHubProfile, result: dict) -> 
         write_snapshot(failure.files, snapshot)
         repair = repair_repository(
             snapshot,
-            OllamaBackend(model=PRIMARY_MODEL),
+            None,
             budget=RepairBudget(2, 2, 8),
             ci_failure=failure.evidence,
             expected_failed_count=failure.metadata["pytest_failed_count"],
@@ -123,7 +124,7 @@ def repair_github(
     step_name: str,
     output: Path,
 ) -> int:
-    """Retrieve a single failure and run the existing loop on a disposable snapshot."""
+    """Retrieve one failure and reproduce it locally while model selection is open."""
     try:
         fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
@@ -131,7 +132,7 @@ def repair_github(
         return 2
     with os.fdopen(fd, "w", encoding="utf-8") as report:
         result = {
-            "schema": 1, "stage": "github_intake", "outcome": "blocked", "model": PRIMARY_MODEL,
+            "schema": 1, "stage": "github_intake", "outcome": "blocked", "model": None,
         }
         try:
             profile = _profile_from_environment(workflow_path, workflow_sha256, job_name, step_name)

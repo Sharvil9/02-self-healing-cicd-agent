@@ -7,7 +7,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .fixture_baseline import main as run_fixture_baseline
-from .model import PRIMARY_MODEL
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -25,16 +24,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     subparsers.add_parser("freeze-evaluation", help="freeze controlled M02 evaluation inputs once")
     evaluation = subparsers.add_parser(
-        "evaluate", help="run real local model and Docker evaluation"
+        "evaluate", help="run a historical Ollama-contract evaluation with an explicit model"
     )
-    evaluation.add_argument("--model", default=PRIMARY_MODEL)
+    evaluation.add_argument("--model", required=True)
     evaluation.add_argument("--endpoint", default="http://127.0.0.1:11434")
     evaluation.add_argument("--output", type=Path, required=True)
     evaluation.add_argument(
         "--correction-only", action="store_true", help="run the separate frozen rounding probe"
     )
     github = subparsers.add_parser(
-        "repair-github", help="read an authorized failed GitHub Actions run and try a local repair"
+        "repair-github", help="read and reproduce an authorized failed GitHub Actions run"
     )
     github.add_argument("repository", help="approved repository in OWNER/REPO form")
     github.add_argument("run_id", type=int, help="numeric GitHub Actions workflow run ID")
@@ -60,6 +59,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "evaluate":
         from .evaluation import evaluate
+        from .model import PRIMARY_MODEL
+
+        known_distill = PRIMARY_MODEL.partition(":")[0]
+        if args.model.casefold().split("/")[-1].partition(":")[0] == known_distill:
+            parser.error("the recorded DeepSeek artifact is Qwen-derived")
 
         verified = evaluate(
             Path.cwd(), args.output, model=args.model, endpoint=args.endpoint,

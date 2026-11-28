@@ -1,0 +1,34 @@
+{
+  "model": "IFM/K2-Horizon-7B",
+  "revision": "4e551ff236eed827690a6804b6d360135347a835",
+  "snapshot": "/Users/sharvil/.cache/huggingface/hub/models--IFM--K2-Horizon-7B/snapshots/4e551ff236eed827690a6804b6d360135347a835",
+  "architecture": "k2_horizon",
+  "weight_format": "bfloat16 safetensors",
+  "weight_shards": 36,
+  "weight_bytes": 17998399920,
+  "tokenizer_present": true,
+  "chat_template_present": true,
+  "integrity": {
+    "command": "hf cache verify IFM/K2-Horizon-7B --revision 4e551ff236eed827690a6804b6d360135347a835 --fail-on-missing-files",
+    "checked_files": 53,
+    "exit_code": 0
+  },
+  "q8_0_gguf_local": "not_found_in_model_storage",
+  "published_q8_0_gguf": {
+    "revision": "d263b697e5b882110bba9f7213107e8c2368ef34",
+    "name": "K2-Horizon-7B-Q8_0.gguf",
+    "bytes": 9573964160,
+    "sha256": "5a98a289aba5c8c99ef05c9261287f19e8f586fd679bab45b632eb86b47809bf"
+  },
+  "eligibility": "excluded_under_no_qwen_distillation_rule",
+  "lineage_basis": [
+    "Independent base weights. The published mid-training data includes supervised Qwen3.5-generated agent outputs.",
+    "https://arxiv.org/html/2611.21003v1#S1.SS1",
+    "https://arxiv.org/html/2611.21003v1#S5.SS5",
+    "https://arxiv.org/html/2611.21003v1#S5.SS12.SSS3"
+  ],
+  "native_llama_cpp_minimum_build": 11454,
+  "installed_llama_cpp_build": 10964,
+  "load_attempts": 0,
+  "repair_cases_executed": 0
+}

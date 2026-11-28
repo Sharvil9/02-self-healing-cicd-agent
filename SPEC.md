@@ -1,5 +1,49 @@
 # Self-Healing CI/CD Agent specification
 
+## Frozen local repair pilot
+
+The legacy M02 evaluator and evidence format remain available for comparison.
+The prospective evaluator starts a task-owned native llama.cpp server for one
+checksum-pinned Muse Glimmer GGUF. The native inference process uses one slot,
+offline mode, and a loopback request key confined to the temporary session.
+The readiness, context and completion probes are
+bounded and stop on persistent warning or critical system memory pressure.
+The initial sessions stopped before readiness. No output or repair benchmark
+result is available from those sessions.
+
+The new backend reads one normally terminated final assistant message through
+bounded loopback HTTP. It requests a JSON schema, validates the envelope and
+exact replacement fields, and omits confidence from the model contract.
+Reasoning traces cannot supply actions. The controller allows one retry for a
+malformed final response within the model-call budget. Truncation, a safe
+refusal, transport failure, policy rejection and ordinary pytest failure have
+different evidence. Model and candidate time limits reserve time for the
+bounded Docker control operations and cleanup.
+
+The pilot ranks visible Python file excerpts using structured pytest evidence,
+symbols and imports in an approved snapshot. It stages only complete, bounded
+files selected by the controller for exact reconstruction of diff hunks.
+List, range read and literal search operate over the in-memory snapshot.
+Model-initiated tool calls remain unavailable in this stage.
+
+The broader patch path applies only to named, existing top-level functions in
+specific checksum-frozen synthetic fixtures. A proposal may replace a unique
+fragment in each of up to three existing files. The controller verifies the
+declared and actual file sets, unchanged text outside allowed bodies, and a
+restricted syntax for local variables, conditionals, loops and pure builtins.
+It stages only disposable copies and uses the fixed credential-free,
+network-denied OrbStack validator, all original tests and a withheld
+behavioral oracle in a separate validator process. This pilot assumes the
+original reviewed fixtures and primitive test inputs. Its oracle process
+imports candidate functions. General Python, imports and class edits,
+dependency installation, workflow changes and broad external repairs require
+additional admission and independent verification work.
+
+The manual GitHub command continues through authoritative read-only intake and
+isolated baseline reproduction. It records `model_unselected` after a
+successfully reproduced failure and makes no inference request while the
+prospective model is unqualified. [Plan and evidence](PLAN.md#local-model-screening-and-repair-pilot)
+
 ## M02 scope
 
 M01 established typed contracts, a bounded state ledger, and a fail-closed source-path policy. M02 implements one narrow local path through those contracts: frozen controlled Python fixtures, genuine local model inference, deterministic patch admission, and Docker-based validation.
@@ -48,7 +92,7 @@ All repository text, logs, model output, generated candidates, and evaluation ar
 
 `OllamaBackend` makes one HTTP request per controller-authorized model call. It accepts only literal `http://127.0.0.1[:port]` origins, rejects URLs with paths, credentials, queries, or fragments, and rejects Qwen-named or cloud-suffixed model identifiers. Its isolated helper has an empty environment, finite wall deadline, 64,000-byte response cap, and no implicit retry.
 
-The selected primary model is `deepseek-r1-14b:latest`, served by local Ollama
+The historical M02 primary model was `deepseek-r1-14b:latest`, served by local Ollama
 on `127.0.0.1:11434`. Its installed artifact is DeepSeek-R1-Distill-Qwen
 (`qwen2`, `Q4_K_M`). Its bounded profile requests a 4,096-token context, at
 most 1,024 generated tokens across reasoning and final content, and a
@@ -181,8 +225,8 @@ and size. It cannot establish individual test identity or reproduce every
 GitHub runner characteristic. Candidate output, source and logs remain
 untrusted.
 
-The model and container receive neither keys nor installation tokens. M03
-records only approved provenance, counts, durations, state, patch digest and
-validation facts. The same two-attempt, two-model-call and eight-tool-call
-repair limits apply. M03 has no repository write routes. A later event
-receiver needs webhook HMAC verification and durable delivery deduplication.
+The container receives neither keys nor installation tokens. M03 records
+only approved provenance, counts, durations, state and validation facts.
+After reproduction, the current command stops with `model_unselected`.
+M03 has no repository write routes. A later event receiver needs webhook HMAC
+verification and durable delivery deduplication.

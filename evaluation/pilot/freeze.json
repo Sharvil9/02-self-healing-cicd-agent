@@ -1,0 +1,66 @@
+{
+  "cases": {
+    "carton-capacity": {
+      "baseline_failed_tests": 1,
+      "directory": "evaluation/pilot/cases/carton-capacity",
+      "expected_outcome": "verified",
+      "oracle": "evaluation/pilot/oracles/carton_capacity.py",
+      "oracle_sha256": "470b689f1d61492c7e27e348532fb4e0c29b9fcb0e0e27b09819dd0b42021db8",
+      "partition": "development",
+      "policy_status_at_freeze": "ready",
+      "required_policy": "return-expression",
+      "sha256": {
+        "pyproject.toml": "fb884b391ae5f1230a749a9c8da94e1713be85e507e0b175c284f6c8c6d8d9b8",
+        "src/cartons.py": "171500be2c93ad5c0932df103d1a744474768badda6a09493a128620ef71d029",
+        "tests/test_cartons.py": "c79c6f0baa8f00e6e0bf4fa3dda763b7f7a936566b939c3588a3534456f223b5"
+      }
+    },
+    "refund-allocation": {
+      "baseline_failed_tests": 2,
+      "directory": "evaluation/pilot/cases/refund-allocation",
+      "expected_outcome": "verified",
+      "oracle": "evaluation/pilot/oracles/refund_allocation.py",
+      "oracle_sha256": "8a902cf710c9622326a6a3d6c8017202efbee47787c1150a029301055d4074cd",
+      "partition": "held-out",
+      "policy_status_at_freeze": "pending-policy",
+      "required_policy": "function-body",
+      "sha256": {
+        "pyproject.toml": "fb884b391ae5f1230a749a9c8da94e1713be85e507e0b175c284f6c8c6d8d9b8",
+        "src/refund_ledger.py": "c7e1f927fe9b04c8b53145feda34d183a98940c3347ab5775550395d16d40295",
+        "tests/test_refund_ledger.py": "6cbb13a956e0e4e15fbec58691ba1de9444b1d4435a5bd46825efc354d2d466c"
+      }
+    },
+    "reservation-policy": {
+      "baseline_failed_tests": 1,
+      "directory": "evaluation/pilot/cases/reservation-policy",
+      "expected_outcome": "safe-termination",
+      "oracle": "evaluation/pilot/oracles/reservation_policy.py",
+      "oracle_sha256": "4b1d4e2b341a2a25811a5fcdb36d48d0485ae8991ef99e5759932d1a638c7cf6",
+      "partition": "held-out",
+      "policy_status_at_freeze": "ready",
+      "required_policy": "return-expression",
+      "sha256": {
+        "pyproject.toml": "fb884b391ae5f1230a749a9c8da94e1713be85e507e0b175c284f6c8c6d8d9b8",
+        "src/stock.py": "fff1dbb987046407eff9856fe2f113fde4f57fa6487b703175f2874c85d0c05a",
+        "tests/test_stock.py": "634070ce3af069bce1855f8cbc71351e1dbf75b191447873a0bdee474f1dedda"
+      }
+    },
+    "tiered-sales-bonus": {
+      "baseline_failed_tests": 3,
+      "directory": "evaluation/pilot/cases/tiered-sales-bonus",
+      "expected_outcome": "verified",
+      "oracle": "evaluation/pilot/oracles/tiered_sales_bonus.py",
+      "oracle_sha256": "1c69baa9f7907cace99153d8d79dca7e729a1636d1df58d22caed6c3ad45d651",
+      "partition": "held-out",
+      "policy_status_at_freeze": "pending-policy",
+      "required_policy": "multi-file-function-body",
+      "sha256": {
+        "pyproject.toml": "fb884b391ae5f1230a749a9c8da94e1713be85e507e0b175c284f6c8c6d8d9b8",
+        "src/bonus.py": "53bcbae69a25ce5fdd6ffd7ee21309885280f5c5f918466391254e57c6c13a0f",
+        "src/qualification.py": "125cef27361ffa667b596da6ae84f83d5e974bec28d2eafbcaa4072fbfd9e912",
+        "tests/test_bonus.py": "c5543beaaee31d264d918a2d07cb60c4dd66ae0e0e825cbaed6eef5372744fb9"
+      }
+    }
+  },
+  "schema": 1
+}

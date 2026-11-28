@@ -4,8 +4,11 @@ This repository is building a security-conscious agent that will investigate
 failed Python CI runs, propose minimal repairs, validate them in isolation, and
 eventually create reviewable GitHub pull requests after verification.
 
-Current milestone: M03 — manual GitHub Actions failure intake. Live
-verification requires an owner-authorized repository, run and GitHub App.
+M03 implements manual GitHub Actions failure intake and local reproduction.
+Live verification requires an owner-authorized repository, workflow, run and
+GitHub App. The local model upgrade adds a frozen Python repair pilot. Model
+qualification remains blocked at the hardware and lineage gates. See the
+[screening and verification record](PLAN.md#local-model-screening-and-repair-pilot).
 
 M02 preserves the M01 contracts, finite state ledger, and fail-closed patch
 policy, then adds real local Ollama inference, deterministic candidate
@@ -26,10 +29,10 @@ deploy.
 - Git for normal project work.
 
 For live validation, the development host uses OrbStack with the locally
-built `self-healing-ci-validator:m02` image. The primary model is the installed
-`deepseek-r1-14b:latest` on Ollama at `127.0.0.1:11434`. This exact tag is a
-DeepSeek-R1 distill with `qwen2` architecture. The adapter rejects remote and
-credentialed endpoints, and model IDs named Qwen or suffixed with cloud.
+built `self-healing-ci-validator:m02` image. The original Ollama evidence used
+`deepseek-r1-14b:latest`, a Qwen-derived distill that is excluded from new
+evaluation. The Muse pilot uses a checksum-pinned local GGUF and a task-owned
+llama.cpp Metal process. Model weights stay outside Git.
 
 Use the existing validator image when it matches the sandbox sources. To build
 it when missing or when its inputs have changed:
@@ -104,17 +107,21 @@ controller-owned commands. Its runner rejects persistent file-content changes
 it detects after a command. The validator closes the attach pipes before
 forcing removal and reports an infrastructure error if cleanup is unconfirmed.
 
-Write a frozen evaluation report into a new directory only:
+Run the compatibility probe with the existing verified GGUF. It starts at 4K
+and progresses only after a correct structured answer under normal memory
+pressure. Use a fresh output path.
 
-    uv run self-healing-ci evaluate \
-        --model deepseek-r1-14b:latest \
-        --endpoint http://127.0.0.1:11434 \
-        --output evidence/my-m02-run
+    uv run python evaluation/probe_muse.py \
+        --server /opt/homebrew/bin/llama-server \
+        --artifact /path/to/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf \
+        --output /path/to/new-context-report.jsonl
 
-The evaluation refuses changed frozen inputs and runs all candidates through
-Docker. Add `--correction-only` and a fresh output directory to run the separate
-frozen signed rounding probe. A passing correction probe alone does not show
-that the model revised a failed candidate.
+After passing the compatibility gate, use `evaluation/run_muse_repair.py` with
+the same runtime and artifact inputs, a fresh output directory and
+`--partition core`, `development` or `held-out`. Held-out inputs are frozen
+separately from the original M02 cases. The evaluator checks fixture and
+oracle hashes and writes per-case results. Run development before held-out
+inference. [Pilot contract](evaluation/pilot/README.md)
 
 See SPEC.md for the full contract and threat boundaries, AGENTS.md for
 operating rules, and PLAN.md for evidence and the next milestone.
@@ -152,11 +159,10 @@ From this checkout:
 
 Use `--workflow-path`, `--job-name` or `--step-name` if the approved workflow
 uses other names. The default path is `.github/workflows/ci.yml`. The report
-contains provenance, policy admission and a patch hash, validation counts and
-cleanup status. Source, signed URLs, secrets, raw logs, prompts and model
-responses stay out of the report. An exit code of 0 means local isolated
-verification passed, 1 means repair was not verified, and 2 means setup or
-intake failed. GitHub remains read-only.
+contains provenance, validation counts and cleanup status. Source, signed
+URLs, secrets, raw logs, prompts and model responses stay out of the report.
+While model selection is open, a reproduced failure reports `model_unselected`
+and exits 1. Setup or intake failures exit 2. GitHub remains read-only.
 
 ## M02 evidence and limits
 
