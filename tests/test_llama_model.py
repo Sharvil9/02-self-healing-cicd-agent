@@ -10,6 +10,7 @@ import pytest
 
 from self_healing_ci.contracts import FailureEvidence
 from self_healing_ci.llama_model import (
+    K2_MODEL,
     MUSE_MODEL,
     LlamaCppBackend,
     LlamaInfrastructureError,
@@ -29,9 +30,12 @@ FINAL = {
 }
 
 
-def envelope(*, content: str | None = json.dumps(FINAL), reason: str = "stop", **message):
+def envelope(
+    *, content: str | None = json.dumps(FINAL), reason: str = "stop",
+    model: str = MUSE_MODEL, **message,
+):
     return json.dumps({
-        "model": MUSE_MODEL,
+        "model": model,
         "choices": [{
             "finish_reason": reason,
             "message": {"role": "assistant", "content": content, **message},
@@ -98,6 +102,7 @@ def test_transport_config_is_bounded_and_has_no_tool_or_host_authority(monkeypat
     assert request["cache_prompt"] is False
     assert request["reasoning_format"] == "deepseek"
     assert request["stream"] is False
+    assert "chat_template_kwargs" not in request
     assert "tools" not in request
     schema = request["response_format"]["json_schema"]["schema"]
     assert "confidence" not in schema["properties"]
@@ -107,6 +112,39 @@ def test_transport_config_is_bounded_and_has_no_tool_or_host_authority(monkeypat
     assert "'127.0.0.1'" in mocked.call_args.args[0][-1]
     assert "'/v1/chat/completions'" in mocked.call_args.args[0][-1]
     assert worker["body"] == result.request_json
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+def test_k2_backend_sets_effort_and_preserves_long_reasoning_as_evidence(monkeypatch, effort):
+    raw = envelope(model=K2_MODEL, reasoning_content="x" * (MAX_RESPONSE_BYTES + 1))
+    mocked = Mock(return_value=subprocess.CompletedProcess([], 0, b"200\n" + raw.encode()))
+    monkeypatch.setattr("self_healing_ci.llama_model.subprocess.run", mocked)
+    backend = LlamaCppBackend(
+        port=8080, max_tokens=32_768, timeout_seconds=42, model=K2_MODEL,
+        reasoning_effort=effort,
+    )
+    result = backend.repair(EVIDENCE, SOURCES)
+
+    worker = json.loads(mocked.call_args.kwargs["input"])
+    request = json.loads(worker["body"])
+    assert request["model"] == result.metadata["model"] == K2_MODEL
+    assert request["chat_template_kwargs"] == {"reasoning_effort": effort}
+    assert request["max_tokens"] == 32_768
+    assert "tools" not in request
+    assert worker["limit"] == 1_048_576
+    assert result.raw_response == raw
+    assert result.diagnosis.producer == K2_MODEL
+    assert result.candidate is not None
+    assert result.candidate.producer == K2_MODEL
+
+
+def test_k2_rejects_unexpected_model_and_oversized_response():
+    with pytest.raises(LlamaMalformedResponse, match="unexpected model"):
+        parse_llama_response(envelope(), sources=SOURCES, model=K2_MODEL)
+    raw = envelope(model=K2_MODEL, reasoning_content="x" * 1_048_576)
+    with pytest.raises(LlamaTruncatedResponse, match="byte limit") as captured:
+        parse_llama_response(raw, sources=SOURCES, model=K2_MODEL)
+    assert len(captured.value.raw_response.encode()) == 1_048_576
 
 
 def test_session_key_stays_outside_model_prompt_and_evidence(monkeypatch):
@@ -196,6 +234,9 @@ def test_context_size_is_checked_before_transport(monkeypatch):
     {"context_bytes": 1_000_000},
     {"body_edits": 1},
     {"api_key": "x" * 32 + "\r\nUnauthorized: value"},
+    {"model": "unapproved-model"},
+    {"model": K2_MODEL, "reasoning_effort": "unbounded"},
+    {"reasoning_effort": "high"},
 ])
 def test_invalid_budget_never_builds_a_backend(changes):
     settings = {"port": 8080, "max_tokens": 256, "timeout_seconds": 5, **changes}

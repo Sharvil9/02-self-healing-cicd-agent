@@ -20,7 +20,9 @@ CONTEXTS = (4096, 8192, 16384, 32768, 65536)
 OUTPUT_TOKENS = 512
 REASONING_TOKENS = 256
 KEY = "prepaid-ground-v2"
-RUNTIME_LINE = re.compile(r"Metal|buffer size|model ftype|n_ctx_per_seq|error|truncat", re.I)
+RUNTIME_LINE = re.compile(
+    r"Metal|buffer size|model ftype|n_ctx_(per_seq|slot)|offload|error|truncat|cancel", re.I
+)
 SCHEMA = {
     "name": "retrieval_result",
     "schema": {
@@ -86,10 +88,12 @@ def request(port, method, path, payload=None, *, api_key, timeout=4):
         connection.close()
 
 
-def sized_prompt(port: int, context: int, api_key: str) -> tuple[str, int]:
+def sized_prompt(
+    port: int, context: int, api_key: str, max_tokens=OUTPUT_TOKENS
+) -> tuple[str, int]:
     # Keep room for chat serialization, the generation cap and reasoning controls.
-    target = context - OUTPUT_TOKENS - 256
-    lower, upper = 0, context // 140
+    target = context - max_tokens - 256
+    lower, upper = 0, context // 90
     best = source_prompt(0)
     best_tokens = 0
     while lower <= upper:
@@ -121,12 +125,34 @@ def system_sample(pid=None):
     }
 
 
-def complete(port, prompt, api_key):
+def estimate_segments(port, api_key, reasoning, final):
+    counts = {}
+    for name, content in (("reasoning", reasoning), ("final", final)):
+        if not isinstance(content, str):
+            continue
+        if not content:
+            counts[name] = 0
+            continue
+        try:
+            status, data = request(port, "POST", "/tokenize", {
+                "content": content, "add_special": False,
+            }, api_key=api_key)
+        except (OSError, ValueError, http.client.HTTPException):
+            continue
+        if status == 200 and isinstance(data.get("tokens"), list):
+            counts[name] = len(data["tokens"])
+    return counts
+
+
+def complete(
+    port, prompt, api_key, *, model=MODEL, max_tokens=OUTPUT_TOKENS, effort=None,
+    deadline=180,
+):
     payload = {
-        "model": MODEL,
+        "model": model,
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
         "response_format": {"type": "json_schema", "json_schema": SCHEMA},
-        "max_tokens": OUTPUT_TOKENS,
+        "max_tokens": max_tokens,
         "temperature": 1.0,
         "top_p": 0.95,
         "top_k": 64,
@@ -136,9 +162,11 @@ def complete(port, prompt, api_key):
         "stream_options": {"include_usage": True},
         "timings_per_token": True,
     }
+    if effort is not None:
+        payload["chat_template_kwargs"] = {"reasoning_effort": effort}
     started = time.monotonic()
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
-    timings, usage, content, finish = {}, {}, "", None
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=deadline)
+    timings, usage, content, reasoning, finish = {}, {}, "", "", None
     first_token, first_final = None, None
     seen = 0
     try:
@@ -150,7 +178,7 @@ def complete(port, prompt, api_key):
             raise RuntimeError(f"completion HTTP {response.status}: {response.read(2048)!r}")
         while line := response.readline(16_384):
             seen += len(line)
-            if seen > 2_000_000 or time.monotonic() - started > 180:
+            if seen > 16_000_000 or time.monotonic() - started > deadline:
                 raise RuntimeError("completion exceeded the probe wall or output limit")
             if not line.startswith(b"data: "):
                 continue
@@ -163,6 +191,7 @@ def complete(port, prompt, api_key):
                 delta = choice.get("delta", {})
                 if first_token is None and (delta.get("reasoning_content") or delta.get("content")):
                     first_token = time.monotonic() - started
+                reasoning += delta.get("reasoning_content") or ""
                 if final := delta.get("content"):
                     if first_final is None:
                         first_final = time.monotonic() - started
@@ -174,44 +203,58 @@ def complete(port, prompt, api_key):
         parsed = json.loads(content)
     except ValueError:
         parsed = None
+    elapsed = time.monotonic() - started
     return {
         "finish_reason": finish,
         "correct": finish == "stop" and parsed == {"rule_key": KEY, "basis_points": 375},
         "final_answer": parsed,
+        "reasoning_text": reasoning,
+        "final_text": content,
         "usage": usage,
         "timings": timings,
         "first_token_seconds": first_token,
         "first_final_token_seconds": first_final,
-        "duration_seconds": time.monotonic() - started,
+        "duration_seconds": elapsed,
+        "segment_token_estimates": estimate_segments(port, api_key, reasoning, content),
     }
 
 
 def probe(
     server: Path, artifact: Path, context: int, gpu_layers: str, batch: int, *,
-    repairs=None, smoke_only=False,
+    repairs=None, smoke_only=False, model=MODEL, effort=None, max_tokens=OUTPUT_TOKENS,
+    request_seconds=180, cache_type="f16", reasoning_budget=None, microbatch=None,
 ):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+    ubatch = min(batch, 64) if microbatch is None else microbatch
     command = [
-        str(server), "--model", str(artifact), "--alias", MODEL,
+        str(server), "--model", str(artifact), "--alias", model,
         "--host", "127.0.0.1", "--port", str(port), "--offline", "--no-webui",
         "--jinja", "--gpu-layers", gpu_layers, "--parallel", "1", "--ctx-size", str(context),
-        "--batch-size", str(batch), "--ubatch-size", str(min(batch, 64)), "--no-warmup",
-        "--no-context-shift", "--flash-attn", "on", "--cache-type-k", "f16",
-        "--cache-type-v", "f16", "--reasoning-format", "deepseek",
-        "--chat-template-kwargs", '{"reasoning_strength":"low"}',
-        "--reasoning-budget", str(REASONING_TOKENS),
+        "--batch-size", str(batch), "--ubatch-size", str(ubatch), "--no-warmup",
+        "--no-context-shift", "--flash-attn", "on", "--cache-type-k", cache_type,
+        "--cache-type-v", cache_type, "--reasoning-format", "deepseek",
     ]
+    if model == MODEL:
+        command.extend([
+            "--chat-template-kwargs", '{"reasoning_strength":"low"}',
+            "--reasoning-budget", str(REASONING_TOKENS),
+        ])
+    else:
+        command.extend(["--fit", "off", "--log-verbosity", "4"])
+        if reasoning_budget is not None:
+            command.extend(["--reasoning-budget", str(reasoning_budget)])
     if gpu_layers == "0":
         command.extend(["--device", "none"])
     before = system_sample()
     samples = []
     completion_deadline = None
     result = {
-        "context": context, "cache_type": "f16", "gpu_layers_requested": gpu_layers,
-        "batch": batch, "ubatch": min(batch, 64), "before": before,
+        "context": context, "cache_type": cache_type, "gpu_layers_requested": gpu_layers,
+        "batch": batch, "ubatch": ubatch, "before": before,
         "smoke_only": smoke_only,
+        "reasoning_budget": reasoning_budget,
     }
     if before["pressure_level"] != 1:
         return {**result, "error": "memory pressure must be normal before loading"}
@@ -271,10 +314,13 @@ def probe(
                 if smoke_only:
                     prompt = source_prompt(3)
                 else:
-                    prompt, tokens = sized_prompt(port, context, api_key)
+                    prompt, tokens = sized_prompt(port, context, api_key, max_tokens)
                     result["raw_prompt_tokens"] = tokens
-                completion_deadline = time.monotonic() + 180
-                result["completion"] = complete(port, prompt, api_key)
+                completion_deadline = time.monotonic() + request_seconds
+                result["completion"] = complete(
+                    port, prompt, api_key, model=model, effort=effort, max_tokens=max_tokens,
+                    deadline=request_seconds,
+                )
             else:
                 result["repairs"] = repairs(port, api_key)
         except (ValueError, RuntimeError, OSError, http.client.HTTPException) as exc:
@@ -299,9 +345,12 @@ def probe(
         result["runtime_lines"] = []
         if log.is_file():
             with log.open("rb") as stream:
-                stream.seek(max(0, log.stat().st_size - 160_000), os.SEEK_SET)
+                head = stream.read(40_000)
+                stream.seek(max(len(head), log.stat().st_size - 120_000), os.SEEK_SET)
                 result["runtime_lines"] = [
-                    line.rstrip() for line in stream.read().decode("utf-8", "replace").splitlines()
+                    line.rstrip() for line in (head + stream.read()).decode(
+                        "utf-8", "replace"
+                    ).splitlines()
                     if RUNTIME_LINE.search(line)
                 ]
     result["samples"] = samples

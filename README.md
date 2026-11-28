@@ -6,9 +6,9 @@ eventually create reviewable GitHub pull requests after verification.
 
 M03 implements manual GitHub Actions failure intake and local reproduction.
 Live verification requires an owner-authorized repository, workflow, run and
-GitHub App. The local model upgrade adds a frozen Python repair pilot. Model
-qualification remains blocked at the hardware and lineage gates. See the
-[screening and verification record](PLAN.md#local-model-screening-and-repair-pilot).
+GitHub App. The frozen Python repair pilot supports artifact-pinned Muse and
+K2-Horizon evaluations. Model selection remains open. See the
+[screening and verification record](PLAN.md#k2-horizon-q8_0-evaluation).
 
 M02 preserves the M01 contracts, finite state ledger, and fail-closed patch
 policy, then adds real local Ollama inference, deterministic candidate
@@ -122,6 +122,24 @@ the same runtime and artifact inputs, a fresh output directory and
 separately from the original M02 cases. The evaluator checks fixture and
 oracle hashes and writes per-case results. Run development before held-out
 inference. [Pilot contract](evaluation/pilot/README.md)
+
+For K2, use the verified IFM Q8_0 GGUF with a native build containing the
+low- and medium-effort parser fix, such as llama.cpp b12823. The context
+probe uses a separate owned process for each tier. A fresh output file
+retains each trial, including failures.
+
+    uv run python evaluation/probe_k2.py \
+        --server /path/to/b12823/llama-server \
+        --artifact /path/to/K2-Horizon-7B-Q8_0.gguf \
+        --output /path/to/new-k2-contexts.jsonl
+
+After compatibility testing, pass `--k2-profile common --partition all` to
+`evaluation/run_muse_repair.py` to evaluate the four pilot cases and two
+M02 regressions in one session. `--k2-interface` checks the native chat
+template, parses a synthetic tool call without dispatching it, and checks
+that disconnecting an active request releases the slot. The optimized
+profile uses high effort and a measured context of 16K or larger. Both
+profiles have hard per-call limits and keep evaluation separate from M03.
 
 See SPEC.md for the full contract and threat boundaries, AGENTS.md for
 operating rules, and PLAN.md for evidence and the next milestone.

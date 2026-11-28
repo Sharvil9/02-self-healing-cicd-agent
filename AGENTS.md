@@ -9,8 +9,10 @@ admission, and a Docker validator. M03 connects that loop to manually selected
 GitHub Actions failure evidence through a read-only GitHub App.
 
 Model selection is open. Preserve the DeepSeek and Gemma results as historical
-evidence. The prospective lineage gate excludes Qwen weights, derivatives and
-Qwen-based distillation. Bind new trials to a reviewed artifact SHA-256 and use
+evidence. The prospective lineage gate excludes Qwen models, base weights and
+direct weight derivatives. The owner approved the independently pretrained
+K2-Horizon checkpoint for evaluation, including its documented use of
+Qwen-generated synthetic examples. Bind trials to a reviewed artifact SHA-256 and use
 native loopback inference with sequential loads. Keep existing user-owned
 models, processes and OrbStack resources.
 
@@ -40,7 +42,7 @@ containers. Run it before describing validator controls as verified:
 
     RUN_SANDBOX_TESTS=1 uv run pytest tests/test_sandbox.py -q
 
-The M02 and Muse model evaluations produce evidence separately from unit tests.
+Model evaluations produce evidence separately from unit tests.
 Use the pinned validator in OrbStack for candidate code. The frozen local
 pilot alone permits bounded edits to allowlisted, existing Python function
 bodies. New evidence must identify the artifact, controller, frozen inputs

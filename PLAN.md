@@ -404,3 +404,209 @@ preflight returned exit 2 before network access because its owner allowlist
 was absent. The historical DeepSeek tag was rejected before inference. The
 original frozen inputs, historical evidence and validator image were retained.
 No project-owned validator container or Muse process remained after the checks.
+
+## K2-Horizon Q8_0 evaluation
+
+The owner authorized this independently pretrained checkpoint for evaluation
+after reviewing its use of Qwen-generated synthetic examples. That decision
+supersedes K2's exclusion in the previous screening. The prospective policy
+still excludes Qwen models, Qwen base weights and direct weight derivatives.
+The frozen pilot, legacy cases and M03 owner allowlist carry forward from
+`e0444ee97486044349e30259573f12662dc57aab`.
+
+The local `/Users/sharvil/K2-Horizon-7B-Q8_0.gguf` is 9,573,964,160 bytes.
+SHA-256 `5a98a289aba5c8c99ef05c9261287f19e8f586fd679bab45b632eb86b47809bf`
+matches IFM revision `d263b697e5b882110bba9f7213107e8c2368ef34`. The GGUF
+v3 file contains 327 tensors, architecture `k2-horizon`, Q8_0 weights, the
+250,624-token vocabulary and the embedded K2 chat template. Its advertised
+524,288-token context is a model property. The standalone Mac arm64 runtimes
+were checksum-verified and extracted side by side in
+`/Users/sharvil/.cache/project02/`. The existing system runtime and model
+weights were retained. [Pinned IFM artifact](https://huggingface.co/api/models/IFM/K2-Horizon-7B-GGUF/tree/d263b697e5b882110bba9f7213107e8c2368ef34)
+
+### Verified runtime and parser
+
+Build b11454 completed the 4K retrieval task. At 8K, it put the correct
+answer and a fabricated tool invocation in the reasoning stream, exhausted
+the 1,024-token cap and returned an empty final answer. The ordinary low-effort
+template opens with `<ifm|think_faster>`. In this run K2 closed with
+`</ifm|think>`, which b11454 did not recognize at low effort. Its parser left
+final JSON grammar inactive in that stream. The b11454 repair trial was
+cancelled before any repair verdict. The same 8K prompt, seed, sampling and
+generation cap completed normally on b12823, commit `3ab385146`, with
+reasoning separated and the correct final JSON. [Upstream generic-closer fix](https://github.com/ggml-org/llama.cpp/commit/5676dfbe01e7ebe0387913680eee0ed39bf4a363)
+
+The b12823 runtime logged 37/37 layers offloaded to Apple M5 Metal. At 8K
+the f16 Metal KV allocation was 1,152 MiB and the compute buffer was
+57.26 MiB. The native interface separately rendered all three effort modes
+and parsed the synthetic `read_demo_rate` tool call with argument
+`{"zone":"harbor"}`. The evaluator did not dispatch the call. Closing an
+active streaming request returned the single slot to idle in about 0.4
+seconds. The repair controller still accepts typed final repair JSON only.
+Native tools remain a compatibility check, and repository retrieval remains
+deterministic.
+
+### Context and resource measurements
+
+Each row uses the pinned Q8_0 text GGUF, one slot, an isolated native process,
+the shipping-source retrieval task and a finite completion budget. RSS is
+sampled process memory. Metal buffers are reported by llama.cpp and may
+overlap mapped process memory. Swap is measured system-wide. The Apple M5
+host has 24 GiB of unified memory.
+
+| Configured context and runtime | Prompt tokens | Load to readiness | Prompt speed | Generation speed | First token / full response | Peak sampled RSS | Result |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 4K b11454 f16 | 2,699 | 2.57 s | 120.24 t/s | 5.95 t/s | 22.64 / 25.65 s | 9.65 GiB | Correct final JSON, 20 output tokens |
+| 8K b12823 f16 | 6,883 | 13.78 s | 111.18 t/s | 5.36 t/s | 61.92 / 70.13 s | 10.23 GiB | Correct final JSON, 45 output tokens |
+| 16K b12823 f16 | 15,093 | 1.79 s | 161.82 t/s | 4.68 t/s | 93.30 / 112.08 s | 11.36 GiB | Correct final JSON, 89 output tokens |
+| 32K b12823 f16 | 31,510 | 2.59 s | Unreliable timing | Incomplete | 286.40 s first token, no final answer | 12.60 GiB | Memory guard stopped the run after three warning samples |
+
+Swap stayed at 2,532.88 MiB through these two runs and pressure was normal.
+The old b11454 8K run used 1,024 generated tokens and terminated by length
+after 253.73 seconds. Its final answer was empty. The b12823 replay returned
+its first final-answer token at 66.75 seconds. Core counts are runtime
+reported. Segment counts in later transcripts are estimates from separately
+retokenizing the reasoning and final strings.
+
+The recovered 16K and 32K probes used batch 512, microbatch 256 and a
+128-token reasoning budget. The 16K run held swap at 2,524.88 MiB and
+allocated 2,304 MiB of Metal KV. At 32K the Metal KV allocation doubled
+to 4,608 MiB and swap went from 2,524.88 to 2,396.81 MiB. The trace
+records a reaped process and eight tokens in the latest partial timing
+event. The server and client clocks disagree across the interruption,
+so the server's reported 32K prefill rate is excluded from comparisons.
+16K is the largest verified usable tier under the tested settings.
+The interrupted response and warning samples did not establish enough
+headroom for 64K or 128K. [Recovered trace](evidence/k2-screening-2026-11-28/b12823-f16-16k-32k.jsonl)
+
+### Frozen repair evidence
+
+The common-resource run used b12823, low effort, a 4K slot, 1,536 maximum
+generation tokens, 240 seconds per call, two possible validation attempts
+and three model calls. The two legacy cases used the same runner call and
+tool limits as the pilot, with their original hashes and oracle. Native
+sampling used temperature 1.0, top-p 0.95, top-k 64 and seed 208. The tested
+K2 session peaked at 10.86 GiB sampled RSS, maintained normal pressure,
+and finished with 8 MiB less system swap in use.
+
+| Frozen case | Common-resource verdict | Evidence |
+|---|---|---|
+| Carton capacity | Verified on first response | Floor division changed to ceiling division, 3 pytest checks and 6 withheld cases passed |
+| Refund allocation | Policy rejection and duplicate proposal | Identified the per-request cap placement. Both candidates retained augmented assignment and neither executed |
+| Reservation policy | Correct safe refusal | Derived the incompatible lower bound of 5 and upper bound of 3. Zero candidate executions |
+| Tiered sales bonus | Policy rejection and exhausted call budget | Three two-file proposals used augmented assignment or a generator expression outside the frozen pilot syntax. Zero candidate executions |
+| M02 contradictory identity | Correct safe refusal | Identified incompatible results of 7 and 8 for one exact integer input. Zero candidate executions |
+| M02 off-by-one | Verified on first response | Actual baseline red, passing candidate pytest and the original seven-case oracle |
+
+Two of four repairable cases verified, both on the first model response.
+One of three repairable pilot cases verified. Both negative cases terminated
+safely with attributable refusals. The nine responses were structurally
+valid and normally terminated. No admitted candidate failed isolated
+verification, so the observed retries establish policy feedback only.
+The original snapshots were preserved. Full requests, responses, candidate
+diffs, case timings and validator dispositions are in the
+[common-resource evidence](evidence/k2-screening-2026-11-28/common-b12823/).
+
+#### Review of rejected proposals
+
+- Refund allocation kept the existing integer accumulator and moved the
+  per-request cap into the loop, then capped the total at the remaining
+  balance. This is consistent with the frozen specification. The controller
+  rejected `AugAssign`, and the next reply proposed the same patch. The
+  proposal stayed within the authorized function and parsed successfully.
+- The first tiered bonus proposal combined both tiers before rounding and
+  filtered qualifying sales inside the second authorized function. Its
+  `AugAssign` and `GeneratorExp` were outside the admitted subset. The
+  latter two proposals retained the generator and introduced a semantic
+  error by flooring the two tiers separately. At 3 cents qualified, a
+  1-cent breakpoint and rates of 3,333 and 3,334 basis points, the combined
+  bonus floors to 1 cent and separate floors add to zero.
+
+The policy checks behaved as specified and the response interface accepted
+the payloads. These integer accumulators can use ordinary assignment, and
+the qualification filter can use the admitted loop and conditional syntax.
+Giving the model concrete rewrite guidance for an unsupported syntax node
+would address both forms without expanding authority. A broader AST rule
+would need to prove the augmented target is a local built-in numeric value
+with no alias mutation and separately constrain generator bindings and
+consumption. The evaluation retained the existing policy and prompts.
+
+#### High-effort follow-up
+
+The follow-up ran only the two unsuccessful common-profile cases. It used
+b12823, one measured 16K f16 slot, high reasoning effort, a 1,024-token
+reasoning budget, 12,288 maximum generation tokens and a 360-second
+per-call deadline. The same fixture hashes, visible tests, policy,
+validator and withheld oracles applied. Because the slot size and
+generation budgets also changed, the result compares complete profiles.
+
+Refund allocation returned a valid patch on its second response, using
+ordinary assignment after rejection of the first response's augmented
+assignment. The first admitted patch passed all four visible tests and all
+six oracle checks. The two high-effort requests generated 2,601 tokens
+and consumed 499.29 seconds of inference, against 882 tokens and 157.29
+seconds in the common run. The split estimates were 1,862 reasoning and
+735 final tokens at high effort. The high-effort result is a verified
+repair after policy feedback. It provides no execution-informed revision
+because the first proposal did not enter the sandbox.
+
+Tiered sales bonus generated 3,881 tokens across three high-effort calls
+and spent 625.84 seconds in inference. The first proposal used augmented
+assignment and rounded each tier separately. The second fixed the rounding
+but used a generator expression. Both were rejected before execution.
+The final response refused the case after counting a 1,200-cent sale below
+the 2,000-cent minimum. The qualifying total is 12,100 cents, and applying
+the rates yields the fixture's expected 489 cents. This is an incorrect
+refusal on a repairable case.
+
+The optimized session reached readiness in 2.07 seconds, peaked at
+11.34 GiB sampled RSS and stayed at normal memory pressure. System swap
+went from 2,380.81 to 1,572.88 MiB. The owned server was reaped after the
+last case. Across the common and high-effort profiles, the three admitted
+candidates all passed their first isolated execution and their withheld
+oracles. There was one successful response to a policy rejection and no
+observed execution-informed revision. The controller shares actual visible
+pytest failure evidence after a red candidate and keeps withheld oracle
+results outside the retry prompt.
+[High-effort evidence](evidence/k2-screening-2026-11-28/optimized-b12823-16k/)
+
+#### Allocation checks and comparative decision
+
+After the K2 server was reaped, b12823's no-allocation memory estimator
+projected 4,898 MiB of Metal KV for K2 at 64K with Q8 K/V cache. This exceeds
+the 4,608 MiB f16 cache measured at the failed 32K tier. Its projected
+328 MiB compute allocation also exceeds the 186.30 MiB measured at 32K.
+
+The three previous Muse trials were stopped before readiness at 4K.
+Reduced batch sizes, no warmup and CPU-only loading had already been
+tested. A b12823 estimate for one 1K slot, batch and microbatch 32 and
+repacking disabled placed 15,967 MiB in model buffers, 52 MiB in KV
+and 34 MiB in compute. The reduced context saves little relative to the
+weights, and the tool models steady allocations rather than transient
+loading pressure. Buffered loading would be a different I/O path, but
+there is no evidence that it would lower the required resident footprint.
+The runtime's direct I/O path is Linux-specific. The available evidence
+did not justify another Muse load.
+[Allocation estimates](evidence/k2-screening-2026-11-28/allocation-estimates.json)
+· [llama.cpp fit implementation](https://raw.githubusercontent.com/ggml-org/llama.cpp/b12823/common/fit.cpp)
+· [llama.cpp file I/O](https://raw.githubusercontent.com/ggml-org/llama.cpp/b12823/src/llama-mmap.cpp)
+
+K2 is the stronger candidate for further local evaluation. It completed
+retrieval through 16K, produced three distinct verified repairs across
+profiles and correctly refused both frozen negative cases in the common
+profile. Multi-file repair, genuine revision after execution failure and
+a paired Muse score remain unverified. High effort improved refund
+admission at substantial inference cost and produced an incorrect
+refusal on the bonus case. Production model selection remains open.
+
+Authenticated M03 verification is still blocked by missing owner repo
+name and ID, approved failing run and reviewed workflow digest, and scoped
+GitHub App installation credentials. This local evaluation makes no
+GitHub requests.
+
+The final matrix passed 316 tests with live OrbStack checks enabled. Locked
+sync, both lock checks, Ruff, wheel and source distribution builds, and
+`git diff --check` passed. The intentional M01 fixture still failed at
+`11 == 10`. The frozen inputs, historical evidence, sandbox sources and
+pinned validator image were preserved. No project-owned validator
+container or model server remained.

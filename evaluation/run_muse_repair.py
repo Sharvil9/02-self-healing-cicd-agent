@@ -1,15 +1,17 @@
-"""Screen the pinned local Muse artifact on approved frozen repair inputs."""
+"""Screen a pinned local artifact on approved frozen repair inputs."""
 
 import argparse
 import hashlib
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
-from probe_muse import probe, verify_artifact
+from probe_k2 import interface_checks, verify_k2
+from probe_muse import estimate_segments, probe, verify_artifact
 
 from self_healing_ci.evaluation import input_manifest
-from self_healing_ci.llama_model import LlamaCppBackend
+from self_healing_ci.llama_model import K2_MODEL, MUSE_MODEL, LlamaCppBackend
 from self_healing_ci.repair import PilotRepair, repair_repository
 from self_healing_ci.state import RepairBudget
 from self_healing_ci.workspace import hashes, read_snapshot
@@ -65,17 +67,36 @@ def frozen_cases(partition):
     return selected
 
 
-def run_cases(port, api_key, cases, output):
+def run_cases(
+    port, api_key, cases, output, *, model=MUSE_MODEL, effort=None,
+    max_tokens=MAX_TOKENS, call_seconds=CALL_SECONDS, case_seconds=CASE_SECONDS,
+    check_interface=False,
+):
+    if check_interface:
+        try:
+            interface = interface_checks(port, api_key)
+        except (OSError, RuntimeError, ValueError) as exc:
+            interface = {"error": str(exc)}
+        (output / "native-interface.json").write_text(json.dumps(interface, indent=2) + "\n")
     summary = {}
     for name, (fixture, oracle, pilot) in cases.items():
+        print(f"running {name}", flush=True)
         backend = LlamaCppBackend(
-            port=port, max_tokens=MAX_TOKENS, timeout_seconds=CALL_SECONDS,
+            port=port, max_tokens=max_tokens, timeout_seconds=call_seconds,
             seed=208, body_edits=bool(pilot and pilot.functions), api_key=api_key,
+            model=model, reasoning_effort=effort,
         )
         report = repair_repository(
-            fixture, backend, oracle=oracle, pilot=pilot,
+            fixture, backend, oracle=oracle,
+            pilot=replace(pilot, deadline_seconds=case_seconds) if pilot else None,
             image=VALIDATOR_IMAGE, budget=ATTEMPTS,
         )
+        if model == K2_MODEL:
+            for inference in report["inference"]:
+                message = json.loads(inference["raw_response"])["choices"][0]["message"]
+                inference["metadata"]["segment_token_estimates"] = estimate_segments(
+                    port, api_key, message.get("reasoning_content", ""), message.get("content", ""),
+                )
         with (output / f"{name}.json").open("x", encoding="utf-8") as stream:
             json.dump(report, stream, indent=2)
             stream.write("\n")
@@ -89,6 +110,7 @@ def run_cases(port, api_key, cases, output):
             "original_preserved": report["original_preserved"],
             "counters": report["counters"],
             "first_attempt_verified": verified and len(attempts) == 1,
+            "first_response_verified": verified and report["counters"]["model_calls"] == 1,
             "verified_revision": verified and any(
                 item["validation"]["exit_code"] == 1 for item in attempts[:-1]
             ),
@@ -96,7 +118,11 @@ def run_cases(port, api_key, cases, output):
         }
         print(name, json.dumps(summary[name]), flush=True)
         # Abort the owned runtime after a transport failure or resource-limit verdict.
-        if report["outcome"] == "blocked":
+        if report["outcome"] == "blocked" and (
+            model == MUSE_MODEL or not report.get("error", "").startswith((
+                "LlamaMalformedResponse:", "LlamaTruncatedResponse:",
+            ))
+        ):
             break
     return summary
 
@@ -106,22 +132,63 @@ def main():
     parser.add_argument("--server", required=True, type=Path)
     parser.add_argument("--artifact", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--partition", choices=("core", "development", "held-out"), required=True)
+    parser.add_argument(
+        "--partition", choices=("core", "development", "held-out", "all"), required=True
+    )
+    parser.add_argument("--k2-profile", choices=("common", "optimized"))
+    parser.add_argument("--k2-context", choices=(4096, 8192, 16384, 32768, 65536), type=int)
+    parser.add_argument("--k2-interface", action="store_true")
+    parser.add_argument(
+        "--case", action="append", help="run a named case from the selected frozen partition"
+    )
     args = parser.parse_args()
-    cases = frozen_cases(args.partition)
+    partitions = (
+        ("development", "held-out", "core") if args.partition == "all" else (args.partition,)
+    )
+    cases = {
+        name: case for partition in partitions for name, case in frozen_cases(partition).items()
+    }
+    if args.case:
+        if set(args.case) - cases.keys():
+            parser.error("case is outside the selected frozen partition")
+        cases = {name: case for name, case in cases.items() if name in args.case}
+    if (args.k2_context or args.k2_interface) and args.k2_profile is None:
+        parser.error("K2 options require an explicit --k2-profile")
+    model, effort = MUSE_MODEL, None
+    context, gpu = CONTEXT, "26"
+    reasoning_budget = None
+    max_tokens, call_seconds, case_seconds = MAX_TOKENS, CALL_SECONDS, CASE_SECONDS
+    if args.k2_profile:
+        model, effort = K2_MODEL, "low"
+        context, gpu = args.k2_context or CONTEXT, "all"
+        call_seconds, case_seconds = 240, 810
+        if args.k2_profile == "optimized":
+            if context < 16384:
+                parser.error("optimized K2 requires a measured context of at least 16K")
+            effort = "high"
+            reasoning_budget = 1024
+            max_tokens, call_seconds, case_seconds = min(32768, context - 4096), 360, 1020
     controller = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                                          text=True, timeout=5).strip()
     implementation = sorted((ROOT / "src/self_healing_ci").glob("*.py"))
-    implementation.extend([Path(__file__), Path(__file__).with_name("probe_muse.py")])
+    implementation.extend(
+        Path(__file__).with_name(name)
+        for name in ("run_muse_repair.py", "probe_muse.py", "probe_k2.py")
+    )
     source_hashes = hashes({
         path.resolve().relative_to(ROOT).as_posix(): path.read_bytes() for path in implementation
     })
     args.output.mkdir(exist_ok=False)
     server, artifact = args.server.absolute(), args.artifact.resolve(strict=True)
-    metadata = verify_artifact(server, artifact)
+    metadata = verify_k2(server, artifact) if args.k2_profile else verify_artifact(server, artifact)
     result = probe(
-        server, artifact, CONTEXT, "26", 128,
-        repairs=lambda port, api_key: run_cases(port, api_key, cases, args.output),
+        server, artifact, context, gpu, 512 if args.k2_profile else 128, model=model,
+        reasoning_budget=reasoning_budget,
+        repairs=lambda port, api_key: run_cases(
+            port, api_key, cases, args.output, model=model, effort=effort, max_tokens=max_tokens,
+            call_seconds=call_seconds, case_seconds=case_seconds,
+            check_interface=args.k2_interface,
+        ),
     )
     summary = {
         "artifact": metadata, "controller_head": controller, "partition": args.partition,
@@ -129,8 +196,8 @@ def main():
         "pilot_input_digest": PILOT_DIGEST if args.partition != "core" else None,
         "validator_image": VALIDATOR_IMAGE,
         "budget": {
-            "context": CONTEXT, "generation_tokens": MAX_TOKENS,
-            "model_call_seconds": CALL_SECONDS, "pilot_case_seconds": CASE_SECONDS,
+            "context": context, "generation_tokens": max_tokens, "reasoning_effort": effort,
+            "model_call_seconds": call_seconds, "pilot_case_seconds": case_seconds,
             "max_model_calls": ATTEMPTS.max_model_calls, "max_attempts": ATTEMPTS.max_attempts,
             "max_tool_calls": ATTEMPTS.max_tool_calls,
         },

@@ -1,0 +1,82 @@
+{
+  "template_efforts": {
+    "low": {
+      "status": 200,
+      "marker": "<ifm|think_faster>",
+      "observed": true
+    },
+    "medium": {
+      "status": 200,
+      "marker": "<ifm|think_fast>",
+      "observed": true
+    },
+    "high": {
+      "status": 200,
+      "marker": "<ifm|think>",
+      "observed": true
+    }
+  },
+  "tool_probe_status": 200,
+  "tool_calls": [
+    {
+      "type": "function",
+      "function": {
+        "name": "read_demo_rate",
+        "arguments": "{\"zone\":\"harbor\"}"
+      },
+      "id": "YOlvcZ0hgJPUTPoQ4ExKt0eQxHUfBZBf"
+    }
+  ],
+  "tool_response": {
+    "choices": [
+      {
+        "finish_reason": "tool_calls",
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read_demo_rate",
+                "arguments": "{\"zone\":\"harbor\"}"
+              },
+              "id": "YOlvcZ0hgJPUTPoQ4ExKt0eQxHUfBZBf"
+            }
+          ]
+        }
+      }
+    ],
+    "created": 1795834208,
+    "model": "k2-horizon-7b-q8-0",
+    "system_fingerprint": "b11454-462524043",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 21,
+      "prompt_tokens": 176,
+      "total_tokens": 197,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "id": "chatcmpl-GmHXapn691WXoGA64im3oHGVFZ85MPdY",
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 176,
+      "prompt_ms": 1092.395,
+      "prompt_per_token_ms": 6.206789772727273,
+      "prompt_per_second": 161.11388279880447,
+      "predicted_n": 21,
+      "predicted_ms": 3262.049,
+      "predicted_per_token_ms": 163.10245,
+      "predicted_per_second": 6.131115749640793
+    }
+  },
+  "cancellation": {
+    "observed_generation": true,
+    "busy_before_disconnect": true,
+    "idle_after_disconnect": true,
+    "release_seconds": 0.41331670799991116
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "gguf_version": 3,
+  "tensor_count": 327,
+  "general.architecture": "k2-horizon",
+  "k2-horizon.context_length": 524288,
+  "tokenizer.ggml.model": "gpt2",
+  "tokenizer.ggml.pre": "k2-horizon",
+  "tokenizer.ggml.tokens": {
+    "items": 250624,
+    "item_type": 8
+  },
+  "tokenizer.chat_template": {
+    "sha256": "f6e3cd6dbf0f95016fff531f41f921dee541025733c14580a881cf5a5f9fa750",
+    "utf8_bytes": 43040,
+    "reasoning_markers": [
+      "<ifm|think>",
+      "<ifm|think_fast>",
+      "<ifm|think_faster>"
+    ]
+  },
+  "general.quantization_version": 2,
+  "general.file_type": 7
+}

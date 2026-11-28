@@ -1,0 +1,70 @@
+{
+  "kind": "native no-allocation estimates, not inference",
+  "estimates": [
+    {
+      "name": "k2-64k-q8-cache",
+      "argv": [
+        "/Users/sharvil/.cache/project02/llama-b12823/llama-b12823/llama-fit-params",
+        "--model",
+        "/Users/sharvil/K2-Horizon-7B-Q8_0.gguf",
+        "--offline",
+        "--fit",
+        "off",
+        "--fit-print",
+        "on",
+        "--gpu-layers",
+        "all",
+        "--parallel",
+        "1",
+        "--ctx-size",
+        "65536",
+        "--batch-size",
+        "512",
+        "--ubatch-size",
+        "256",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0"
+      ],
+      "exit_code": 0,
+      "stdout": "MTL0 8079 4898 328 \nHost 1040 0 96 \n",
+      "stderr": "0.00.146.129 I llama_fit_params: printing estimated memory in MiB to stdout (device, model, context, compute) ...\n"
+    },
+    {
+      "name": "muse-1k-no-repack",
+      "argv": [
+        "/Users/sharvil/.cache/project02/llama-b12823/llama-b12823/llama-fit-params",
+        "--model",
+        "/Users/sharvil/Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf",
+        "--offline",
+        "--fit",
+        "off",
+        "--fit-print",
+        "on",
+        "--gpu-layers",
+        "all",
+        "--parallel",
+        "1",
+        "--ctx-size",
+        "1024",
+        "--batch-size",
+        "32",
+        "--ubatch-size",
+        "32",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "f16",
+        "--cache-type-v",
+        "f16",
+        "--no-repack"
+      ],
+      "exit_code": 0,
+      "stdout": "MTL0 15246 52 28 \nHost 721 0 6 \n",
+      "stderr": "0.00.090.694 I llama_fit_params: printing estimated memory in MiB to stdout (device, model, context, compute) ...\n"
+    }
+  ]
+}

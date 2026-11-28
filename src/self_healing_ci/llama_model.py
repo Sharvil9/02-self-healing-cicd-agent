@@ -1,4 +1,4 @@
-"""Bounded llama.cpp inference for the approved local Muse evaluation."""
+"""Bounded llama.cpp inference for the approved local model evaluations."""
 
 from __future__ import annotations
 
@@ -14,12 +14,16 @@ from .model import (
     SCHEMA,
     ModelError,
     ModelResponse,
-    _bounded_text,
     _canonical_candidate,
     _load_json,
 )
 
 MUSE_MODEL = "muse-glimmer-30b-q4-k-m"
+K2_MODEL = "k2-horizon-7b-q8-0"
+_RESPONSE_LIMITS = {
+    MUSE_MODEL: MAX_RESPONSE_BYTES,
+    K2_MODEL: 1_048_576,  # Allow K2's longer, still token-bounded reasoning envelope.
+}
 RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -97,14 +101,20 @@ def parse_llama_response(
     request_json: str = "",
     duration_seconds: float = 0,
     body_edits: bool = False,
+    model: str = MUSE_MODEL,
 ) -> ModelResponse:
     """Read only a complete final assistant message and generate a canonical diff."""
-    details = {"raw_response": _bounded_text(raw), "request_json": request_json}
-    if len(raw.encode("utf-8")) > MAX_RESPONSE_BYTES:
+    if not isinstance(model, str) or model not in _RESPONSE_LIMITS:
+        raise ValueError("model must be an approved local llama.cpp alias")
+    limit = _RESPONSE_LIMITS[model]
+    encoded = raw.encode("utf-8")
+    details = {"raw_response": encoded[:limit].decode("utf-8", "ignore"),
+               "request_json": request_json}
+    if len(encoded) > limit:
         raise LlamaTruncatedResponse("response exceeds byte limit", **details)
     try:
         envelope = _load_json(raw)
-        if not isinstance(envelope, dict) or envelope.get("model") != MUSE_MODEL:
+        if not isinstance(envelope, dict) or envelope.get("model") != model:
             raise ValueError("missing or unexpected model identifier")
         choices = envelope.get("choices")
         if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
@@ -140,13 +150,14 @@ def parse_llama_response(
         candidate = None
         if refusal is None:
             candidate = _canonical_candidate(
-                edits, sources, rationale=rationale, model=MUSE_MODEL,
+                edits, sources, rationale=rationale, model=model,
                 max_edits=3 if body_edits else 1,
             )
     except (ValueError, TypeError, RecursionError) as error:
         raise LlamaMalformedResponse(f"invalid llama.cpp response: {error}", **details) from error
 
     metadata = {
+        "model": model,
         "finish_reason": finish_reason,
         "proposal_format": "exact_replacement_v1",
         "canonical_diff_generated": candidate is not None,
@@ -161,7 +172,7 @@ def parse_llama_response(
             suspected_paths=candidate.changed_paths if candidate else (),
             evidence_references=("provided_failure_log",),
             confidence=0.0,  # Legacy type requires a number; this is not a model score.
-            producer=MUSE_MODEL,
+            producer=model,
         ),
         candidate,
         refusal,
@@ -174,8 +185,6 @@ def parse_llama_response(
 
 class LlamaCppBackend:
     """One repair request to an operator-started, single-model loopback server."""
-
-    model = MUSE_MODEL
 
     def __init__(
         self,
@@ -190,7 +199,15 @@ class LlamaCppBackend:
         seed: int = 0,
         body_edits: bool = False,
         api_key: str | None = None,
+        model: str = MUSE_MODEL,
+        reasoning_effort: str | None = None,
     ) -> None:
+        if not isinstance(model, str) or model not in _RESPONSE_LIMITS:
+            raise ValueError("model must be an approved local llama.cpp alias")
+        if reasoning_effort is not None and (
+            model != K2_MODEL or reasoning_effort not in ("low", "medium", "high")
+        ):
+            raise ValueError("K2 reasoning effort must be low, medium, or high")
         if type(port) is not int or not 1 <= port <= 65_535:
             raise ValueError("port must be within [1, 65535]")
         if type(max_tokens) is not int or not 1 <= max_tokens <= 32_768:
@@ -226,6 +243,8 @@ class LlamaCppBackend:
         self.seed = seed
         self.body_edits = body_edits
         self.api_key = api_key
+        self.model = model
+        self.reasoning_effort = reasoning_effort
 
     def repair(
         self, evidence: FailureEvidence, sources: dict[str, str], feedback: str = "", *,
@@ -248,7 +267,7 @@ class LlamaCppBackend:
             raise ModelError("repair context exceeds byte limit")
         system_prompt = BODY_SYSTEM_PROMPT if self.body_edits else SYSTEM_PROMPT
         schema = BODY_RESPONSE_SCHEMA if self.body_edits else RESPONSE_SCHEMA
-        request_json = json.dumps({
+        request = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -267,7 +286,10 @@ class LlamaCppBackend:
                 "type": "json_schema",
                 "json_schema": {"name": "repair", "schema": schema},
             },
-        }, ensure_ascii=False)
+        }
+        if self.reasoning_effort is not None:
+            request["chat_template_kwargs"] = {"reasoning_effort": self.reasoning_effort}
+        request_json = json.dumps(request, ensure_ascii=False)
         timeout = self.timeout_seconds
         if remaining_seconds is not None:
             timeout = min(timeout, remaining_seconds)
@@ -278,11 +300,12 @@ class LlamaCppBackend:
     def _complete(
         self, request_json: str, sources: dict[str, str], timeout: float
     ) -> ModelResponse:
+        response_limit = _RESPONSE_LIMITS[self.model]
         worker_input = json.dumps({
             "port": self.port,
             "body": request_json,
             "timeout": timeout,
-            "limit": MAX_RESPONSE_BYTES,
+            "limit": response_limit,
             "api_key": self.api_key,
         }).encode("utf-8")
         started = time.monotonic()
@@ -310,10 +333,10 @@ class LlamaCppBackend:
             raise LlamaInfrastructureError(
                 "local inference transport failed", request_json=request_json
             )
-        if len(body) > MAX_RESPONSE_BYTES:
+        if len(body) > response_limit:
             raise LlamaTruncatedResponse(
                 "response exceeds byte limit",
-                raw_response=body[:MAX_RESPONSE_BYTES].decode("utf-8", "ignore"),
+                raw_response=body[:response_limit].decode("utf-8", "ignore"),
                 request_json=request_json,
             )
         if status != b"200":
@@ -332,4 +355,5 @@ class LlamaCppBackend:
             raw, sources=sources, request_json=request_json,
             duration_seconds=time.monotonic() - started,
             body_edits=self.body_edits,
+            model=self.model,
         )

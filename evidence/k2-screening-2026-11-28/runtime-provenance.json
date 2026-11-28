@@ -1,0 +1,29 @@
+{
+  "baseline_commit": "e0444ee97486044349e30259573f12662dc57aab",
+  "host": {
+    "chip": "Apple M5",
+    "unified_memory_bytes": 25769803776,
+    "docker_context": "orbstack"
+  },
+  "llama_cpp_releases": {
+    "b11454": {
+      "archive_bytes": 12006024,
+      "archive_sha256": "c43f465f442752ebb55adda996653798ac23f62fcc7f8c5e6452d57d40ff34b0",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11454/llama-b11454-bin-macos-arm64.tar.gz"
+    },
+    "b12823": {
+      "archive_bytes": 16928597,
+      "archive_sha256": "709005367a1fa0e3bc025355a956b8cdb0e9eeea70f70ed9e9c5b1a04fff483a",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12823/llama-b12823-bin-macos-arm64.tar.gz"
+    }
+  },
+  "parser_fix": "https://github.com/ggml-org/llama.cpp/commit/5676dfbe01e7ebe0387913680eee0ed39bf4a363",
+  "b11454_repair_trial": {
+    "outcome": "operator_cancelled_for_confirmed_parser_defect",
+    "started_cases": [
+      "carton-capacity"
+    ],
+    "completed_cases": [],
+    "model_process_reaped": true
+  }
+}
