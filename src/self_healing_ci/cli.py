@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .fixture_baseline import main as run_fixture_baseline
+from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -33,7 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--correction-only", action="store_true", help="run the separate frozen rounding probe"
     )
     github = subparsers.add_parser(
-        "repair-github", help="read and reproduce an authorized failed GitHub Actions run"
+        "repair-github", help="attempt an isolated K2 repair for an authorized failed GitHub run"
     )
     github.add_argument("repository", help="approved repository in OWNER/REPO form")
     github.add_argument("run_id", type=int, help="numeric GitHub Actions workflow run ID")
@@ -41,6 +42,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     github.add_argument("--workflow-sha256", required=True, help="SHA-256 of the reviewed workflow")
     github.add_argument("--job-name", default="pytest")
     github.add_argument("--step-name", default="Run pytest")
+    github.add_argument("--llama-server", type=Path, default=DEFAULT_SERVER)
+    github.add_argument("--model-file", type=Path, default=DEFAULT_MODEL_FILE)
     github.add_argument("--output", type=Path, required=True, help="new metadata-only JSON report")
 
     args = parser.parse_args(argv)
@@ -51,6 +54,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.repository, args.run_id, workflow_path=args.workflow_path,
             workflow_sha256=args.workflow_sha256, job_name=args.job_name,
             step_name=args.step_name, output=args.output,
+            server=args.llama_server, artifact=args.model_file,
         )
     if args.command == "freeze-evaluation":
         from .evaluation import freeze_inputs

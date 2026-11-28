@@ -8,6 +8,7 @@ from self_healing_ci.ci_logs import pytest_failure_count, pytest_pass_count
 from self_healing_ci.cli import main
 from self_healing_ci.contracts import FailureEvidence
 from self_healing_ci.github_gateway import GitHubFailure
+from self_healing_ci.llama_model import K2_MODEL
 
 
 def invoke(output, repository="example/sample"):
@@ -44,7 +45,7 @@ def test_authorization_and_output_are_checked_before_network(monkeypatch, tmp_pa
     authorize.assert_not_called()
 
 
-def test_cli_reproduces_without_selecting_a_model_and_hides_sensitive_evidence(
+def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
     monkeypatch, tmp_path, capsys
 ):
     monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY", "example/sample")
@@ -61,32 +62,43 @@ def test_cli_reproduces_without_selecting_a_model_and_hides_sensitive_evidence(
     gateway = Mock()
     gateway.retrieve_workflow_failure = load
     monkeypatch.setattr(github_intake, "GitHubActionsGateway", Mock(return_value=gateway))
-    validation = dict(passed=True, exit_code=0, duration_seconds=0.1, timed_out=False,
-                      output_limited=False, stdout="sensitive canary", stderr="sensitive canary",
-                      metadata={"cleanup_confirmed": True, "extra": "sensitive canary"})
+    validation = dict(
+        passed=True, exit_code=0, duration_seconds=0.1, timed_out=False,
+        output_limited=False, stdout="sensitive canary\n1 passed in 0.01s",
+        stderr="sensitive canary",
+        metadata={"cleanup_confirmed": True, "extra": "sensitive canary"},
+    )
 
     def loop(snapshot, model, **kwargs):
         assert (snapshot / "src/app.py").read_bytes() == source["src/app.py"]
-        assert model is None
+        assert model.model == K2_MODEL and model.process is None
         assert kwargs["ci_failure"] == evidence and kwargs["expected_failed_count"] == 1
+        assert kwargs["image"] == github_intake.VALIDATOR_IMAGE
         return {
-            "outcome": "blocked", "original_preserved": True, "ci_reproduced": True,
-            "ci_baseline_failed_count": 1, "counters": {"attempts": 0}, "duration_seconds": 0.2,
+            "outcome": "verified", "original_preserved": True, "ci_reproduced": True,
+            "ci_baseline_failed_count": 1, "counters": {"attempts": 1}, "duration_seconds": 0.2,
             "baseline": {**validation, "passed": False, "exit_code": 1},
-            "attempts": [], "rejected_proposals": [], "inference": [],
-            "history": [{"to_state": "blocked", "reason": "sensitive canary"}],
+            "attempts": [{
+                "candidate": {"patch": "sensitive canary", "changed_paths": ["src/app.py"]},
+                "validation": validation,
+            }],
+            "rejected_proposals": [],
+            "inference": [{"duration_seconds": 0.2, "refusal": None,
+                           "raw_response": "sensitive canary"}],
+            "history": [{"to_state": "verified", "reason": "sensitive canary"}],
         }
 
     monkeypatch.setattr(github_intake, "repair_repository", loop)
     output = tmp_path / "report.json"
-    assert invoke(output) == 1
+    assert invoke(output) == 0
     assert "sensitive canary" not in output.read_text() + capsys.readouterr().out
     result = json.loads(output.read_text())
-    assert result["github"]["run_id"] == 101 and result["outcome"] == "blocked"
+    assert result["github"]["run_id"] == 101 and result["outcome"] == "verified"
     assert result["baseline"]["cleanup_confirmed"]
-    assert result["failure_stage"] == "model_unselected"
-    assert result["ci_reproduced"] is True and result["model"] is None
-    assert result["attempts"] == []
+    assert result["failure_stage"] is None
+    assert result["ci_reproduced"] is True and result["model"] == K2_MODEL
+    assert result["attempts"][0]["validation"]["pytest_passed_count"] == 1
+    assert result["attempts"][0]["changed_file_count"] == 1
     assert output.stat().st_mode & 0o777 == 0o600
     authorize.assert_called_once_with(17)
     load.assert_called_once_with("example/sample", 101)

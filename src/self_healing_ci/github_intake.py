@@ -6,10 +6,14 @@ import hashlib
 import json
 import os
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
+from .ci_logs import pytest_pass_count
 from .github_gateway import GitHubActionsGateway, GitHubProfile
 from .github_http import GitHubError, GitHubHTTP
+from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2RepairSession
+from .llama_model import K2_MODEL
 from .ports import GitHubGateway
 from .repair import repair_repository
 from .state import RepairBudget
@@ -21,6 +25,7 @@ _PROVENANCE_FIELDS = (
     "job_id", "job_name", "step_number", "step_name", "job_log_bytes",
     "pytest_failed_count", "python_file_count", "python_source_bytes",
 )
+VALIDATOR_IMAGE = "sha256:dbbd75b2f6343c65c759a3be758b478a4b5dd71cf84a44f2ba60d32e84dd5f62"
 
 
 def _validation_summary(validation: dict) -> dict:
@@ -33,6 +38,9 @@ def _validation_summary(validation: dict) -> dict:
         "output_limited": validation["output_limited"],
         "image_id": metadata.get("image_id"),
         "cleanup_confirmed": metadata.get("cleanup_confirmed", False),
+        "pytest_passed_count": pytest_pass_count(
+            validation["stdout"] + "\n" + validation["stderr"]
+        ) if validation["passed"] else None,
     }
 
 
@@ -46,8 +54,6 @@ def _repair_summary(result: dict) -> dict:
         error_kind = "isolated_baseline"
     elif not reproduced:
         error_kind = "ci_failure_not_reproduced"
-    elif result.get("model") is None and result["outcome"] == "blocked":
-        error_kind = "model_unselected"
     elif result["outcome"] == "blocked":
         error_kind = "repair_or_validator"
     return {
@@ -91,8 +97,11 @@ def _profile_from_environment(
     return GitHubProfile(name, int(numeric_id), workflow_path, workflow_sha256, job_name, step_name)
 
 
-def _run(repository: str, run_id: int, profile: GitHubProfile, result: dict) -> None:
-    # Validate operator authorization before the controller contacts GitHub or Ollama.
+def _run(
+    repository: str, run_id: int, profile: GitHubProfile, result: dict,
+    server: Path, artifact: Path,
+) -> None:
+    # Validate operator authorization before the controller contacts GitHub or starts K2.
     if repository != profile.repository or not 0 < run_id < 2**63:
         raise GitHubError("repository or run is outside the authorized intake profile")
     gateway: GitHubGateway = GitHubActionsGateway(
@@ -101,12 +110,18 @@ def _run(repository: str, run_id: int, profile: GitHubProfile, result: dict) -> 
     failure = gateway.retrieve_workflow_failure(repository, run_id)
     result["github"] = {key: failure.metadata[key] for key in _PROVENANCE_FIELDS}
     result["stage"] = "repair"
-    with tempfile.TemporaryDirectory(prefix="self-healing-ci-github-") as temporary:
+    with ExitStack() as resources:
+        model = K2RepairSession(resources, server, artifact)
+        result["model_runtime"] = model.metadata
+        temporary = resources.enter_context(
+            tempfile.TemporaryDirectory(prefix="self-healing-ci-github-")
+        )
         snapshot = Path(temporary) / "source"
         write_snapshot(failure.files, snapshot)
         repair = repair_repository(
             snapshot,
-            None,
+            model,
+            image=VALIDATOR_IMAGE,
             budget=RepairBudget(2, 2, 8),
             ci_failure=failure.evidence,
             expected_failed_count=failure.metadata["pytest_failed_count"],
@@ -123,8 +138,10 @@ def repair_github(
     job_name: str,
     step_name: str,
     output: Path,
+    server: Path = DEFAULT_SERVER,
+    artifact: Path = DEFAULT_MODEL_FILE,
 ) -> int:
-    """Retrieve one failure and reproduce it locally while model selection is open."""
+    """Read one authorized CI failure and attempt a verified local K2 repair."""
     try:
         fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
@@ -132,11 +149,11 @@ def repair_github(
         return 2
     with os.fdopen(fd, "w", encoding="utf-8") as report:
         result = {
-            "schema": 1, "stage": "github_intake", "outcome": "blocked", "model": None,
+            "schema": 1, "stage": "github_intake", "outcome": "blocked", "model": K2_MODEL,
         }
         try:
             profile = _profile_from_environment(workflow_path, workflow_sha256, job_name, step_name)
-            _run(repository, run_id, profile, result)
+            _run(repository, run_id, profile, result, server, artifact)
         except GitHubError as error:
             # Transport and gateway exceptions are fixed diagnostics without response content.
             result["reason"] = str(error)

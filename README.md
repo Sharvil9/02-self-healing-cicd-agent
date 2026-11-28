@@ -4,11 +4,11 @@ This repository is building a security-conscious agent that will investigate
 failed Python CI runs, propose minimal repairs, validate them in isolation, and
 eventually create reviewable GitHub pull requests after verification.
 
-M03 implements manual GitHub Actions failure intake and local reproduction.
-Live verification requires an owner-authorized repository, workflow, run and
-GitHub App. The frozen Python repair pilot supports artifact-pinned Muse and
-K2-Horizon evaluations. Model selection remains open. See the
-[screening and verification record](PLAN.md#k2-horizon-q8_0-evaluation).
+M03 implements read-only GitHub Actions intake, isolated reproduction and
+repair through the provisionally approved K2-Horizon model. Live verification
+requires an owner-authorized repository, workflow, run and GitHub App.
+The prior model evaluations remain historical. See the
+[M03 verification record](PLAN.md#milestone-03-github-ci-failure-retrieval).
 
 M02 preserves the M01 contracts, finite state ledger, and fail-closed patch
 policy, then adds real local Ollama inference, deterministic candidate
@@ -146,6 +146,8 @@ operating rules, and PLAN.md for evidence and the next milestone.
 
 ## Manual GitHub Actions intake
 
+### Owner action required for a live run
+
 The owner first needs to identify one repository by its exact `OWNER/REPO`
 and numeric repository ID. Install a dedicated GitHub App on that repository
 with repository permissions **Actions: Read** and **Contents: Read**. GitHub
@@ -169,6 +171,45 @@ configuration, plugins, fixtures outside those directories, target dependency
 installation or external services. The test profile requires no skipped or
 expected-failure outcomes.
 
+For a new test repository, use a small failing assertion in `tests/` whose
+fix belongs in a return expression under `src/`. A compatible
+`.github/workflows/ci.yml` is:
+
+```yaml
+name: CI
+on: push
+permissions:
+  contents: read
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest==9.2.0
+      - name: Run pytest
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q -p no:cacheprovider --import-mode=importlib tests
+```
+
+Get the repository ID with `gh api repos/OWNER/REPO --jq .id`. Review
+the workflow at the run's failed head commit and hash those exact bytes.
+From a checkout that has the failed commit:
+
+    git show FAILED_HEAD_SHA:.github/workflows/ci.yml | shasum -a 256
+
+The App settings show the App ID. The installation settings URL ends in
+the installation ID. Keep the PEM contents and tokens local.
+[Register an App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+· [Install on selected repositories](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)
+· [Generate a private key](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
+
 From this checkout:
 
     rtk uv run self-healing-ci repair-github OWNER/REPO RUN_ID \
@@ -179,8 +220,12 @@ Use `--workflow-path`, `--job-name` or `--step-name` if the approved workflow
 uses other names. The default path is `.github/workflows/ci.yml`. The report
 contains provenance, validation counts and cleanup status. Source, signed
 URLs, secrets, raw logs, prompts and model responses stay out of the report.
-While model selection is open, a reproduced failure reports `model_unselected`
-and exits 1. Setup or intake failures exit 2. GitHub remains read-only.
+The CLI defaults to the installed K2 Q8_0 artifact and b12823 binary. Set
+`--llama-server` and `--model-file` if the same pinned assets are in other
+locations. The model process starts only after matching the failed baseline
+and is stopped at the end of the run. Exit 0 means verified, exit 1 means
+local repair was unverified, and exit 2 means setup or intake was blocked.
+GitHub remains read-only.
 
 ## M02 evidence and limits
 

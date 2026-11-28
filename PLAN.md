@@ -213,19 +213,20 @@ matches.
 
 ## Milestone 03: GitHub CI failure retrieval
 
-Status: manual read-only intake implemented. Real GitHub verification is
-blocked pending an owner-authorized repository and failed run, reviewed
-workflow digest, and a scoped GitHub App installation/private key configured
-locally. There is no live M03 workflow, job, commit or repair result to report.
+Read-only intake and the K2 repair path are implemented. Live acceptance
+is blocked pending an owner-authorized repository and failed run, reviewed
+workflow digest, and a scoped GitHub App installation with a local private
+key. There is no live M03 workflow, job, commit or repair result yet.
 
 - The `repair-github` CLI validates the local repository/profile before making
   a GitHub request. Read-only App authentication narrows permissions and token
   scope. The authenticated gateway validates workflow, run, job and commit
   provenance and downloads only bounded job evidence and approved Git blobs.
 - Verified metadata and a bounded pytest failure projection feed the existing
-  controller. It must corroborate the remote failure count in OrbStack. The
-  original revision used the M02 model after that check. The prospective
-  command records `model_unselected` after reproduction.
+  controller. After corroborating the remote failure count in OrbStack, it
+  starts the pinned K2-Horizon Q8_0 artifact on b12823 with one 16K slot.
+  The two-call budget starts at low effort and escalates to medium after
+  useful feedback. The original return-expression policy stays in place.
 - Reports contain safe provenance and validation metadata. The App key stays
   on the controller. Signed log URLs, job logs, source and model transcripts
   are kept out of GitHub-mode reports.
@@ -235,7 +236,7 @@ Python/pytest job without external dependencies, and App Actions/Contents
 read access. See the README setup. Perform one authenticated run when that
 setup is provided. Webhooks, delivery deduplication and publishing are deferred.
 
-The final local verification suite passed 264 tests, including nine live
+The original intake verification suite passed 264 tests, including nine live
 OrbStack probes. Two new probes exercised the fixed M03 pytest profile on
 controlled red and green inputs, verified the App-setting canary was absent
 on the passing run, and confirmed container removal. The GitHub API
@@ -246,6 +247,15 @@ The standalone M01 fixture still exited 1 with `11 == 10`. The original
 validator image ID and frozen evaluation inputs were unchanged. No temporary
 validator containers remained. The live CLI preflight exited 2 before network
 access because the local repository allowlist was missing.
+
+The K2 integration passed 176 targeted tests and the 322-test local matrix
+with live OrbStack checks enabled. Locked sync, both lock checks, Ruff and
+package builds passed. The intentional M01 fixture still failed at
+`11 == 10`. The new owned K2 process verified the artifact hash, reached
+native readiness at 16K and reaped cleanly without an inference request.
+The M03 preflight exited 2 before GitHub access or model startup because
+the repository allowlist was absent. The GitHub bridge test uses mocked
+inputs and outcomes. These checks do not establish a live M03 repair.
 
 ## Milestone 04: reviewable GitHub pull requests
 

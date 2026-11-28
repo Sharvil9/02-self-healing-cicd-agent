@@ -1,0 +1,89 @@
+import hashlib
+import subprocess
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from self_healing_ci import k2_runtime as runtime
+from self_healing_ci.contracts import FailureEvidence
+from self_healing_ci.llama_model import LlamaInfrastructureError
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    server = tmp_path / "llama-server"
+    server.touch()
+    artifact = tmp_path / "model.gguf"
+    artifact.write_bytes(b"model test")
+    monkeypatch.setattr(runtime, "K2_BYTES", artifact.stat().st_size)
+    monkeypatch.setattr(runtime, "K2_SHA256", hashlib.sha256(artifact.read_bytes()).hexdigest())
+    monkeypatch.setattr(runtime, "_pressure", lambda: 1)
+    version = Mock(return_value=SimpleNamespace(stdout="", stderr=runtime.LLAMA_VERSION + "\n"))
+    monkeypatch.setattr(runtime.subprocess, "run", version)
+    process = Mock()
+    process.poll.return_value = None
+    launch = Mock(return_value=process)
+    monkeypatch.setattr(runtime.subprocess, "Popen", launch)
+    monkeypatch.setattr(runtime, "_ready", lambda *_: True)
+    return server, artifact, version, launch, process
+
+
+def test_lazily_starts_pinned_offline_runtime_escalates_and_reaps(installed, monkeypatch):
+    server, artifact, _, launch, process = installed
+    backend = Mock()
+    adapter = Mock(return_value=backend)
+    monkeypatch.setattr(runtime, "LlamaCppBackend", adapter)
+    failure = FailureEvidence("run", "repo", "head", 1, "pytest", "1 failed")
+    with ExitStack() as resources:
+        session = runtime.K2RepairSession(resources, server, artifact)
+        launch.assert_not_called()
+        session.repair(failure, {"src/app.py": "return 1"})
+        session.repair(failure, {"src/app.py": "return 1"}, feedback="Isolated assertion failed")
+        launch.assert_called_once()
+        command = launch.call_args.args[0]
+        assert command[command.index("--ctx-size") + 1] == "16384"
+        assert command[command.index("--host") + 1] == "127.0.0.1"
+        assert "--offline" in command and "--no-context-shift" in command
+        assert launch.call_args.kwargs["env"] == {}
+        assert [c.kwargs["reasoning_effort"] for c in adapter.call_args_list] == ["low", "medium"]
+        assert [c.kwargs["timeout_seconds"] for c in adapter.call_args_list] == [240, 360]
+        assert session.key not in repr(session.metadata)
+    process.terminate.assert_called_once()
+    process.wait.assert_called_once_with(timeout=5)
+    assert session.metadata["reaped"] is True
+
+
+@pytest.mark.parametrize("cause", ["build", "digest", "pressure"])
+def test_runtime_preflight_blocks_unapproved_load(installed, monkeypatch, cause):
+    server, artifact, version, launch, _ = installed
+    if cause == "build":
+        version.return_value.stderr = "version: different build\n"
+    elif cause == "digest":
+        artifact.write_bytes(b"wrong test")
+    else:
+        monkeypatch.setattr(runtime, "_pressure", lambda: 2)
+    with ExitStack() as resources, pytest.raises(LlamaInfrastructureError):
+        runtime.K2RepairSession(resources, server, artifact)._start()
+    launch.assert_not_called()
+
+
+def test_memory_guard_cancels_owned_process_before_use(installed, monkeypatch):
+    server, artifact, _, _, process = installed
+    monkeypatch.setattr(runtime, "_pressure", Mock(side_effect=[1, 4]))
+    monkeypatch.setattr(runtime, "_ready", lambda *_: False)
+    with ExitStack() as resources:
+        session = runtime.K2RepairSession(resources, server, artifact)
+        with pytest.raises(LlamaInfrastructureError, match="memory_pressure"):
+            session._start()
+    process.terminate.assert_called()
+    assert session.metadata["interruption"] == "memory_pressure"
+
+
+def test_reaping_kills_stalled_llama_process(installed):
+    server, artifact, _, _, process = installed
+    process.wait.side_effect = [subprocess.TimeoutExpired("llama-server", 5), 0]
+    with ExitStack() as resources:
+        runtime.K2RepairSession(resources, server, artifact)._start()
+    process.kill.assert_called_once()

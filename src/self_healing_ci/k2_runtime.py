@@ -1,0 +1,171 @@
+"""Owned, bounded K2 process for the authenticated M03 repair path."""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from .contracts import FailureEvidence
+from .llama_model import K2_MODEL, LlamaCppBackend, LlamaInfrastructureError
+
+K2_SHA256 = "5a98a289aba5c8c99ef05c9261287f19e8f586fd679bab45b632eb86b47809bf"
+K2_BYTES = 9_573_964_160
+K2_CONTEXT = 16_384
+LLAMA_BUILD = 12823
+LLAMA_VERSION = "version: 1.1.0-dev (build 12823, commit 3ab385146)"
+DEFAULT_SERVER = Path.home() / ".cache/project02/llama-b12823/llama-b12823/llama-server"
+DEFAULT_MODEL_FILE = Path.home() / "K2-Horizon-7B-Q8_0.gguf"
+
+
+def _pressure() -> int:
+    value = subprocess.check_output(
+        ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+        timeout=2, text=True, env={}, stderr=subprocess.DEVNULL,
+    )
+    level = int(value)
+    if level not in (1, 2, 4):
+        raise ValueError("invalid macOS memory pressure level")
+    return level
+
+
+def _ready(port: int, key: str) -> bool:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/health", headers={"Authorization": f"Bearer {key}"})
+        return connection.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+class K2RepairSession:
+    """Start inference lazily after the controller corroborates the remote failure."""
+
+    model = K2_MODEL
+
+    def __init__(self, resources: ExitStack, server: Path, artifact: Path) -> None:
+        self.resources = resources
+        self.server = server
+        self.artifact = artifact
+        self.process: subprocess.Popen | None = None
+        self.monitor: threading.Thread | None = None
+        self.metadata: dict = {"context_tokens": K2_CONTEXT, "requests": []}
+        self.stop = threading.Event()
+        self.interruption: str | None = None
+
+    def _start(self) -> None:
+        try:
+            server = self.server.resolve(strict=True)
+            artifact = self.artifact.resolve(strict=True)
+            version = subprocess.run(
+                [str(server), "--version"], capture_output=True, text=True, timeout=10,
+                check=True, env={}, stdin=subprocess.DEVNULL,
+            )
+            if LLAMA_VERSION not in (version.stdout + "\n" + version.stderr).splitlines():
+                raise LlamaInfrastructureError("M03 requires the pinned llama.cpp b12823 release")
+            if not artifact.is_file() or artifact.stat().st_size != K2_BYTES:
+                raise LlamaInfrastructureError("M03 K2 artifact does not match its pinned size")
+            with artifact.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != K2_SHA256:
+                    raise LlamaInfrastructureError("M03 K2 artifact does not match its pinned hash")
+            if _pressure() != 1:
+                raise LlamaInfrastructureError("M03 requires normal memory pressure before loading")
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                self.port = sock.getsockname()[1]
+            directory = Path(self.resources.enter_context(
+                tempfile.TemporaryDirectory(prefix="self-healing-ci-k2-")
+            ))
+            self.key = secrets.token_urlsafe(32)
+            key_file = directory / "session-key"
+            key_file.touch(mode=0o600, exist_ok=False)
+            key_file.write_text(self.key + "\n", encoding="ascii")
+            self.process = subprocess.Popen(
+                [
+                    str(server), "--model", str(artifact), "--alias", self.model,
+                    "--host", "127.0.0.1", "--port", str(self.port), "--offline", "--no-webui",
+                    "--api-key-file", str(key_file), "--jinja", "--parallel", "1",
+                    "--ctx-size", str(K2_CONTEXT), "--gpu-layers", "all", "--fit", "off",
+                    "--batch-size", "512", "--ubatch-size", "64", "--no-warmup",
+                    "--no-context-shift", "--flash-attn", "on", "--cache-type-k", "f16",
+                    "--cache-type-v", "f16", "--reasoning-format", "deepseek",
+                    "--reasoning-budget", "1024",
+                ],
+                env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise LlamaInfrastructureError("M03 could not initialize the pinned local K2") from None
+        self.metadata.update(runtime_build=LLAMA_BUILD, artifact_sha256=K2_SHA256, reaped=False)
+        self.resources.callback(self._close)
+        self.monitor = threading.Thread(target=self._watch, daemon=True)
+        self.monitor.start()
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and not self.stop.is_set():
+            if self.process.poll() is not None:
+                break
+            if _ready(self.port, self.key):
+                return
+            self.stop.wait(0.25)
+        raise LlamaInfrastructureError(self.interruption or "M03 local K2 did not become ready")
+
+    def _watch(self) -> None:
+        warnings = 0
+        while not self.stop.is_set():
+            try:
+                level = _pressure()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.interruption = "memory_sampling_failed"
+                break
+            warnings = warnings + 1 if level >= 2 else 0
+            if level >= 4 or warnings >= 3:
+                self.interruption = "memory_pressure"
+                break
+            self.stop.wait(2)
+        if self.interruption:
+            self.stop.set()
+            self.process.terminate()
+
+    def _close(self) -> None:
+        self.stop.set()
+        if self.process.poll() is None:
+            self.process.terminate()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.metadata["interruption"] = "cleanup_unconfirmed"
+                raise LlamaInfrastructureError("M03 local K2 cleanup unconfirmed") from None
+        if self.monitor is not None and self.monitor.ident is not None:
+            self.monitor.join(timeout=3)
+        self.metadata.update(reaped=True, interruption=self.interruption)
+
+    def repair(self, evidence: FailureEvidence, sources: dict[str, str], feedback: str = ""):
+        if self.process is None:
+            self._start()
+        if self.stop.is_set() or self.process.poll() is not None:
+            raise LlamaInfrastructureError(self.interruption or "M03 local K2 exited")
+        # The controller supplies feedback only after policy rejection or a red execution.
+        effort, tokens, seconds = ("medium", 2048, 360) if feedback else ("low", 1536, 240)
+        self.metadata["requests"].append({
+            "effort": effort, "max_tokens": tokens, "deadline_seconds": seconds,
+        })
+        response = LlamaCppBackend(
+            port=self.port, api_key=self.key, model=self.model, reasoning_effort=effort,
+            max_tokens=tokens, timeout_seconds=seconds, seed=208,
+        ).repair(evidence, sources, feedback)
+        if self.stop.is_set() or self.process.poll() is not None:
+            raise LlamaInfrastructureError(self.interruption or "M03 local K2 exited")
+        return response

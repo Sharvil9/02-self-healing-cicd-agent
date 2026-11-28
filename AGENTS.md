@@ -8,13 +8,12 @@ controlled Python fixtures: local Ollama inference, deterministic patch
 admission, and a Docker validator. M03 connects that loop to manually selected
 GitHub Actions failure evidence through a read-only GitHub App.
 
-Model selection is open. Preserve the DeepSeek and Gemma results as historical
-evidence. The prospective lineage gate excludes Qwen models, base weights and
-direct weight derivatives. The owner approved the independently pretrained
-K2-Horizon checkpoint for evaluation, including its documented use of
-Qwen-generated synthetic examples. Bind trials to a reviewed artifact SHA-256 and use
-native loopback inference with sequential loads. Keep existing user-owned
-models, processes and OrbStack resources.
+The provisional M03 model is the checksum-pinned K2-Horizon 7B Q8_0
+checkpoint served by llama.cpp b12823 at a maximum 16K context. Use ordinary
+effort first and a bounded increase after useful retry feedback. Model
+comparisons, downloads, context trials and fine-tuning research are frozen.
+Preserve historical evidence and existing user-owned models, processes and
+OrbStack resources.
 
 M02 permits an existing `src/*.py` function's return expression to change in a
 disposable copy only. It does not install target dependencies, run arbitrary
@@ -82,9 +81,9 @@ and terminal outcome. Candidate execution stays in the container.
   the path setting. Keep keys, tokens, signed log URLs, private snapshots and
   raw job logs out of reports and Git. The repair command uses the metadata-only
   report for GitHub intake.
-- M03 supports manual reads and disposable baseline reproduction. Model repair
-  is gated on prospective model approval. Branch publishing, PR creation,
-  workflow writes, merges, deployments and approvals remain deferred.
+- M03 supports manual reads, disposable baseline reproduction, and a bounded
+  K2 attempt under the original return-expression policy. Branch publishing,
+  PR creation, workflow writes, merges, deployments and approvals remain deferred.
 
 ## Evidence vocabulary
 

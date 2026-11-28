@@ -39,10 +39,8 @@ imports candidate functions. General Python, imports and class edits,
 dependency installation, workflow changes and broad external repairs require
 additional admission and independent verification work.
 
-The manual GitHub command continues through authoritative read-only intake and
-isolated baseline reproduction. It records `model_unselected` after a
-successfully reproduced failure and makes no inference request while the
-prospective model is unqualified. [Plan and evidence](PLAN.md#local-model-screening-and-repair-pilot)
+The manual GitHub command uses its own narrower patch policy and the
+provisionally approved K2 runtime. [Plan and evidence](PLAN.md#milestone-03-github-ci-failure-retrieval)
 
 ## M02 scope
 
@@ -225,8 +223,16 @@ and size. It cannot establish individual test identity or reproduce every
 GitHub runner characteristic. Candidate output, source and logs remain
 untrusted.
 
-The container receives neither keys nor installation tokens. M03 records
-only approved provenance, counts, durations, state and validation facts.
-After reproduction, the current command stops with `model_unselected`.
-M03 has no repository write routes. A later event receiver needs webhook HMAC
-verification and durable delivery deduplication.
+After a matching isolated baseline failure, the controller starts the
+checksum-pinned K2 Q8_0 model in an owned llama.cpp b12823 process. The
+server uses authenticated loopback, an empty environment, offline operation,
+one 16K slot and no context shifting. A memory guard monitors the session.
+The two-call budget starts with low effort and escalates to medium only
+with policy or test-failure feedback. The patch policy admits only existing
+return expressions and the candidate runs against the same test profile in
+the pinned OrbStack image.
+
+The validator and inference process receive no GitHub credentials. Reports
+contain provenance, model and patch digests, dispositions and cleanup facts.
+Source, raw logs, prompts and reasoning stay out of the report. GitHub
+access stays read-only.
