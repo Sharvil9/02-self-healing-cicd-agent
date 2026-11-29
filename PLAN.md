@@ -213,10 +213,18 @@ matches.
 
 ## Milestone 03: GitHub CI failure retrieval
 
-Read-only intake and the K2 repair path are implemented. Live acceptance
-is blocked pending an owner-authorized repository and failed run, reviewed
-workflow digest, and a scoped GitHub App installation with a local private
-key. There is no live M03 workflow, job, commit or repair result yet.
+Live acceptance was verified on the owner-authorized private demo. The App
+was scoped to that repository with Actions, Contents and Metadata read
+access. Authenticated intake verified the failed run, its immutable head
+and the approved workflow digest. OrbStack reproduced one failure across
+three tests. M03 demonstrated genuine execution-informed revision. K2 at 8K
+proposed one admitted patch that stayed red, then a
+distinct patch that passed all three tests after receiving the isolated
+failure feedback. Both candidates stayed within the single-expression
+policy. The original snapshot was preserved, validator removal was confirmed
+and the owned b12823 process was reaped. GitHub access remained read-only.
+The two model calls took about 97 and 194 seconds. The failed 16K attempt
+and the verified 8K run are preserved in private metadata-only reports.
 
 - The `repair-github` CLI validates the local repository/profile before making
   a GitHub request. Read-only App authentication narrows permissions and token
@@ -224,7 +232,9 @@ key. There is no live M03 workflow, job, commit or repair result yet.
   provenance and downloads only bounded job evidence and approved Git blobs.
 - Verified metadata and a bounded pytest failure projection feed the existing
   controller. After corroborating the remote failure count in OrbStack, it
-  starts the pinned K2-Horizon Q8_0 artifact on b12823 with one 16K slot.
+  starts the pinned K2-Horizon Q8_0 artifact on b12823 with one 8K slot by
+  default. The 16K slot requires available memory headroom. The memory guard
+  stops the owned server promptly on a trip.
   The two-call budget starts at low effort and escalates to medium after
   useful feedback. The original return-expression policy stays in place.
 - Reports contain safe provenance and validation metadata. The App key stays
@@ -233,8 +243,8 @@ key. There is no live M03 workflow, job, commit or repair result yet.
 
 The demo requires the failed head of a same-repository push, a compatible
 Python/pytest job without external dependencies, and App Actions/Contents
-read access. See the README setup. Perform one authenticated run when that
-setup is provided. Webhooks, delivery deduplication and publishing are deferred.
+read access. See the README setup. Webhooks and delivery deduplication
+remain deferred.
 
 The original intake verification suite passed 264 tests, including nine live
 OrbStack probes. Two new probes exercised the fixed M03 pytest profile on
@@ -259,25 +269,38 @@ inputs and outcomes. These checks do not establish a live M03 repair.
 
 ## Milestone 04: reviewable GitHub pull requests
 
-After verified repair only, create a branch and review-only pull request with accurate evidence. Never merge, deploy, or approve.
+`publish-github` extends the existing repair loop with an explicit
+commit-bound publication command. It uses the in-memory result, reapplies
+the admitted candidate to the same snapshot, and checks the exact validated
+bytes before minting a repository-scoped write token. It verifies the base,
+creates a deterministic repair branch and opens a reviewable pull request
+with validation evidence. It reconciles ambiguous responses with readback
+and stops on stale or conflicting state. Live publication awaits acceptance
+of the App's Contents and Pull requests write permissions on the demo
+installation. Merge, deployment and approval remain out of scope.
+
+The milestone matrix passed 365 tests with live OrbStack checks enabled.
+The GitHub publication tests use local doubles for stale refs, duplicates,
+conflicts and ambiguous responses. A final 46-test GitHub pass covered the
+additional protection for a previously retargeted pull request. Ruff, both
+lock checks and the wheel and source builds passed. The intentional M01
+test still failed at `11 == 10`. A subsequent 54-test pass covered the
+8K runtime default and the GitHub intake and publication paths.
 
 ## Milestone 05: reliability, security, and evaluation
 
 Broaden the frozen evaluation set before expanding repair policy. Test injection resistance, unsafe patches, dependency provisioning, resource exhaustion, duplicate deliveries, forks, and evidence integrity.
 
-Carry forward the M02 and final project acceptance requirement to observe an
-admitted candidate from an eligible model fail actual isolated verification,
-send the ordinary failure evidence back to that model, and independently verify
-a distinct model-generated revision. Keep the historical rounding case and
-its blocked result.
+Keep the historical blocked rounding case and the successful M03
+execution-informed revision. Test whether that behavior generalizes across
+the frozen cases and expand verified multi-file repair in targeted work.
 
 ## Local model screening and repair pilot
 
 The starting checkout was clean at `22ae34ef3a99b90742a51785176597435323a836`.
-M02 acceptance and the Gemma comparisons remain historical. M03 manual intake
-and isolated reproduction remain implemented. Live GitHub verification still
-requires an owner-authorized repository and failed run, a reviewed workflow
-digest and a scoped App configured locally. The automatic selection of the
+M02 acceptance and the Gemma comparisons remain historical. At the start of
+this pilot, live M03 verification awaited repository, run, workflow and App
+configuration. The automatic selection of the
 Qwen-derived DeepSeek tag was removed. [Machine-readable screening evidence](evidence/model-screening-2026-11-27/)
 
 ### Artifact and runtime checks
@@ -609,10 +632,8 @@ a paired Muse score remain unverified. High effort improved refund
 admission at substantial inference cost and produced an incorrect
 refusal on the bonus case. Production model selection remains open.
 
-Authenticated M03 verification is still blocked by missing owner repo
-name and ID, approved failing run and reviewed workflow digest, and scoped
-GitHub App installation credentials. This local evaluation makes no
-GitHub requests.
+At the time of this screening, authenticated M03 verification awaited the
+owner's demo configuration. The screening made no GitHub requests.
 
 The final matrix passed 316 tests with live OrbStack checks enabled. Locked
 sync, both lock checks, Ruff, wheel and source distribution builds, and

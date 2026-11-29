@@ -1,4 +1,4 @@
-"""Bounded GitHub App authentication and read-only REST transport for M03."""
+"""Bounded GitHub App authentication and the M03 read-only REST transport."""
 
 from __future__ import annotations
 
@@ -161,11 +161,15 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-def _json_object(data: bytes) -> dict:
+def _decode_json(data: bytes) -> object:
     try:
-        value = json.loads(data, object_pairs_hook=_unique_fields)
+        return json.loads(data, object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
         raise GitHubError("GitHub returned invalid JSON") from None
+
+
+def _json_object(data: bytes) -> dict:
+    value = _decode_json(data)
     if not isinstance(value, dict):
         raise GitHubError("GitHub returned an unexpected response object")
     return value
@@ -224,6 +228,10 @@ class GitHubHTTP:
 
     @classmethod
     def from_environment(cls, repository_id: int) -> GitHubHTTP:
+        return cls._from_environment(repository_id, _PERMISSIONS)
+
+    @classmethod
+    def _from_environment(cls, repository_id: int, scope: dict[str, str]) -> GitHubHTTP:
         if type(repository_id) is not int or not re.fullmatch(_ID, str(repository_id)):
             raise GitHubError("A valid authorized repository ID is required")
         app_id = _identifier(os.environ.get("GITHUB_APP_ID", ""), "GITHUB_APP_ID")
@@ -236,13 +244,13 @@ class GitHubHTTP:
         response = client._request(
             "POST", f"{API_ORIGIN}/app/installations/{installation_id}/access_tokens",
             token=jwt,
-            body=json.dumps({"repository_ids": [repository_id], "permissions": _PERMISSIONS}),
+            body=json.dumps({"repository_ids": [repository_id], "permissions": scope}),
         )
         _expect(response, 201)
         data = _json_object(response.body)
         permissions = data.get("permissions")
-        if permissions not in (_PERMISSIONS, {**_PERMISSIONS, "metadata": "read"}):
-            raise GitHubError("GitHub App installation token permissions do not match read scope")
+        if permissions not in (scope, {**scope, "metadata": "read"}):
+            raise GitHubError("GitHub App token permissions do not match the requested scope")
         if "repositories" in data:
             repositories = data["repositories"]
             if not (
@@ -280,9 +288,9 @@ class GitHubHTTP:
             raise GitHubError("GitHub credentials are restricted to the GitHub API origin")
         timeout = min(REQUEST_SECONDS, self._deadline - time.monotonic())
         if self._remaining <= 0 or timeout <= 0:
-            raise GitHubError("GitHub intake request budget exhausted")
+            raise GitHubError("GitHub request budget exhausted")
         self._remaining -= 1
-        headers = {"User-Agent": "self-healing-ci-m03", "Accept-Encoding": "identity"}
+        headers = {"User-Agent": "self-healing-ci", "Accept-Encoding": "identity"}
         if token is not None:
             headers.update({
                 "Authorization": f"Bearer {token}",

@@ -43,7 +43,7 @@ def test_lazily_starts_pinned_offline_runtime_escalates_and_reaps(installed, mon
         session.repair(failure, {"src/app.py": "return 1"}, feedback="Isolated assertion failed")
         launch.assert_called_once()
         command = launch.call_args.args[0]
-        assert command[command.index("--ctx-size") + 1] == "16384"
+        assert command[command.index("--ctx-size") + 1] == "8192"
         assert command[command.index("--host") + 1] == "127.0.0.1"
         assert "--offline" in command and "--no-context-shift" in command
         assert launch.call_args.kwargs["env"] == {}
@@ -77,8 +77,21 @@ def test_memory_guard_cancels_owned_process_before_use(installed, monkeypatch):
         session = runtime.K2RepairSession(resources, server, artifact)
         with pytest.raises(LlamaInfrastructureError, match="memory_pressure"):
             session._start()
-    process.terminate.assert_called()
+    process.kill.assert_called_once()
     assert session.metadata["interruption"] == "memory_pressure"
+
+
+@pytest.mark.parametrize("context", [4096, 16384])
+def test_verified_context_override_is_used(installed, context):
+    server, artifact, _, launch, _ = installed
+    with ExitStack() as resources:
+        session = runtime.K2RepairSession(resources, server, artifact, context=context)
+        session._start()
+        args = launch.call_args.args[0]
+        assert args[args.index("--ctx-size") + 1] == str(context)
+        assert session.metadata["context_tokens"] == context
+        with pytest.raises(ValueError, match="verified K2 context"):
+            runtime.K2RepairSession(resources, server, artifact, context=32768)
 
 
 def test_reaping_kills_stalled_llama_process(installed):

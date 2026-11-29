@@ -18,7 +18,8 @@ from .llama_model import K2_MODEL, LlamaCppBackend, LlamaInfrastructureError
 
 K2_SHA256 = "5a98a289aba5c8c99ef05c9261287f19e8f586fd679bab45b632eb86b47809bf"
 K2_BYTES = 9_573_964_160
-K2_CONTEXT = 16_384
+K2_CONTEXT = 8192
+K2_CONTEXTS = (4096, K2_CONTEXT, 16_384)
 LLAMA_BUILD = 12823
 LLAMA_VERSION = "version: 1.1.0-dev (build 12823, commit 3ab385146)"
 DEFAULT_SERVER = Path.home() / ".cache/project02/llama-b12823/llama-b12823/llama-server"
@@ -52,13 +53,18 @@ class K2RepairSession:
 
     model = K2_MODEL
 
-    def __init__(self, resources: ExitStack, server: Path, artifact: Path) -> None:
+    def __init__(
+        self, resources: ExitStack, server: Path, artifact: Path, context: int = K2_CONTEXT,
+    ) -> None:
+        if type(context) is not int or context not in K2_CONTEXTS:
+            raise ValueError("M03 requires a previously verified K2 context")
         self.resources = resources
         self.server = server
         self.artifact = artifact
+        self.context = context
         self.process: subprocess.Popen | None = None
         self.monitor: threading.Thread | None = None
-        self.metadata: dict = {"context_tokens": K2_CONTEXT, "requests": []}
+        self.metadata: dict = {"context_tokens": context, "requests": []}
         self.stop = threading.Event()
         self.interruption: str | None = None
 
@@ -94,7 +100,7 @@ class K2RepairSession:
                     str(server), "--model", str(artifact), "--alias", self.model,
                     "--host", "127.0.0.1", "--port", str(self.port), "--offline", "--no-webui",
                     "--api-key-file", str(key_file), "--jinja", "--parallel", "1",
-                    "--ctx-size", str(K2_CONTEXT), "--gpu-layers", "all", "--fit", "off",
+                    "--ctx-size", str(self.context), "--gpu-layers", "all", "--fit", "off",
                     "--batch-size", "512", "--ubatch-size", "64", "--no-warmup",
                     "--no-context-shift", "--flash-attn", "on", "--cache-type-k", "f16",
                     "--cache-type-v", "f16", "--reasoning-format", "deepseek",
@@ -133,7 +139,8 @@ class K2RepairSession:
             self.stop.wait(2)
         if self.interruption:
             self.stop.set()
-            self.process.terminate()
+            # A draining HTTP connection can delay graceful shutdown under pressure.
+            self.process.kill()
 
     def _close(self) -> None:
         self.stop.set()

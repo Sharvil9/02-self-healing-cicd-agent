@@ -1,0 +1,369 @@
+"""Publish a reviewable pull request from a verified, in-process GitHub repair."""
+
+from __future__ import annotations
+
+import hashlib
+import tempfile
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from .ci_logs import pytest_failure_counts, pytest_pass_count
+from .contracts import PatchCandidate
+from .github_gateway import (
+    MAX_TREE_ENTRIES,
+    GitHubFailure,
+    GitHubProfile,
+    _object,
+    _positive_id,
+    _same_id,
+    _sha,
+)
+from .github_http import GitHubError
+from .github_intake import VALIDATOR_IMAGE
+from .k2_runtime import K2_CONTEXTS, K2_SHA256, LLAMA_BUILD
+from .llama_model import K2_MODEL
+from .patches import apply_repair_candidate
+from .workspace import hashes, read_snapshot, write_snapshot
+
+
+class PublicationHTTP(Protocol):
+    """Operations on a single authorized repository."""
+
+    def repository(self) -> dict: ...
+    def ref(self, branch: str) -> str | None: ...
+    def commit(self, sha: str) -> dict: ...
+    def tree(self, sha: str) -> dict: ...
+    def create_tree(self, base_tree: str, path: str, content: bytes) -> str: ...
+    def create_commit(self, tree: str, parent: str, message: str) -> str: ...
+    def create_branch(self, branch: str, sha: str) -> None: ...
+    def find_pulls(self, branch: str) -> list[dict]: ...
+    def create_pull(self, branch: str, base: str, title: str, body: str) -> dict: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _VerifiedEdit:
+    path: str
+    before: bytes = field(repr=False)
+    after: bytes = field(repr=False)
+    patch_sha256: str
+    failed: int
+    passed: int
+
+
+def _verified_log(validation: dict, *, exit_code: int) -> str:
+    metadata = _object(validation.get("metadata"))
+    if (
+        type(validation.get("exit_code")) is not int
+        or validation["exit_code"] != exit_code
+        or validation.get("passed") is not (exit_code == 0)
+        or validation.get("timed_out") is not False
+        or validation.get("output_limited") is not False
+        or metadata.get("backend") != "docker"
+        or metadata.get("image_id") != VALIDATOR_IMAGE
+        or metadata.get("cleanup_confirmed") is not True
+    ):
+        raise GitHubError("repair lacks clean validation in the pinned sandbox")
+    return validation["stdout"] + "\n" + validation["stderr"]
+
+
+def eligible_candidate(
+    profile: GitHubProfile,
+    failure: GitHubFailure,
+    repair: dict,
+    model_runtime: dict,
+    expected_head: str,
+) -> _VerifiedEdit:
+    """Recover only the exact bytes validated by the trusted repair controller."""
+    source = failure.metadata
+    head = _sha(expected_head)
+    run_id = source.get("run_id")
+    if (
+        source.get("repository") != profile.repository
+        or not _same_id(source.get("repository_id"), profile.repository_id)
+        or source.get("workflow_path") != profile.workflow_path
+        or source.get("workflow_sha256") != profile.workflow_sha256
+        or source.get("run_event") != "push"
+        or source.get("run_conclusion") != "failure"
+        or not _positive_id(run_id)
+        or not _positive_id(source.get("run_attempt"))
+        or not _positive_id(source.get("job_id"))
+        or source.get("head_sha") != head
+        or failure.evidence.commit_sha != head
+        or failure.evidence.repository != profile.repository
+        or failure.evidence.workflow_run_id != run_id
+    ):
+        raise GitHubError("repair is outside the authorized failed run and workflow")
+    if (
+        repair.get("outcome") != "verified"
+        or repair.get("model") != K2_MODEL
+        or repair.get("original_preserved") is not True
+        or repair.get("ci_reproduced") is not True
+        or repair.get("original_sha256") != hashes(failure.files)
+        or not repair.get("attempts")
+        or model_runtime.get("artifact_sha256") != K2_SHA256
+        or model_runtime.get("runtime_build") != LLAMA_BUILD
+        or model_runtime.get("context_tokens") not in K2_CONTEXTS
+        or model_runtime.get("reaped") is not True
+        or model_runtime.get("interruption") is not None
+    ):
+        raise GitHubError("repair is ineligible for publication")
+
+    try:
+        baseline = pytest_failure_counts(_verified_log(repair["baseline"], exit_code=1))
+        attempt = repair["attempts"][-1]
+        passed = pytest_pass_count(_verified_log(attempt["validation"], exit_code=0))
+        if (
+            baseline is None
+            or not _positive_id(source.get("pytest_failed_count"))
+            or baseline[0] != source["pytest_failed_count"]
+            or baseline[0] != repair.get("ci_baseline_failed_count")
+            or passed != sum(baseline)
+            or passed != repair.get("ci_baseline_test_count")
+        ):
+            raise GitHubError("repair does not corroborate the complete baseline test count")
+        record = attempt["candidate"]
+        candidate = PatchCandidate(**record)
+        if (
+            candidate.producer != K2_MODEL
+            or len(candidate.changed_paths) != 1
+            or not any(response.get("candidate") == record for response in repair["inference"])
+        ):
+            raise GitHubError("verified candidate must change one existing source file")
+        path = candidate.changed_paths[0]
+        original = failure.files[path]
+        with tempfile.TemporaryDirectory(prefix="self-healing-ci-publication-") as temporary:
+            snapshot = Path(temporary) / "source"
+            write_snapshot(failure.files, snapshot)
+            apply_repair_candidate(snapshot, candidate)
+            reconstructed = read_snapshot(snapshot)
+        content = reconstructed[path]
+        if (
+            content == original
+            or hashes(reconstructed) != attempt["candidate_sha256"]
+            or reconstructed != {**failure.files, path: content}
+        ):
+            raise GitHubError("reconstructed candidate differs from verified candidate")
+    except (KeyError, TypeError, ValueError, OSError):
+        raise GitHubError("could not reconstruct the verified candidate") from None
+    return _VerifiedEdit(
+        path, original, content, hashlib.sha256(candidate.patch.encode()).hexdigest(),
+        baseline[0], passed,
+    )
+
+
+def _git_blob(content: bytes) -> str:
+    return hashlib.sha1(f"blob {len(content)}\0".encode("ascii") + content).hexdigest()
+
+
+def _tree_entries(http: PublicationHTTP, sha: str) -> dict[str, tuple[str, str, str]]:
+    response = http.tree(sha)
+    entries = response.get("tree")
+    if (
+        response.get("sha") != sha
+        or response.get("truncated") is not False
+        or not isinstance(entries, list)
+        or len(entries) > MAX_TREE_ENTRIES
+    ):
+        raise GitHubError("publication tree is incomplete or exceeds intake limits")
+    result = {}
+    for raw in entries:
+        entry = _object(raw)
+        path, mode, kind = entry.get("path"), entry.get("mode"), entry.get("type")
+        if not isinstance(path, str) or path in result or not all(
+            isinstance(value, str) for value in (mode, kind)
+        ):
+            raise GitHubError("publication tree has invalid or duplicate entries")
+        result[path] = (mode, kind, _sha(entry.get("sha")))
+    return result
+
+
+def _require_tree_change(
+    before: dict[str, tuple[str, str, str]],
+    after: dict[str, tuple[str, str, str]],
+    edit: _VerifiedEdit,
+) -> None:
+    parts = edit.path.split("/")
+    ancestors = {"/".join(parts[:index]) for index in range(1, len(parts))}
+    if (
+        before.keys() != after.keys()
+        or before.get(edit.path) != ("100644", "blob", _git_blob(edit.before))
+        or after.get(edit.path) != ("100644", "blob", _git_blob(edit.after))
+        or {path for path in before if before[path] != after[path]} != ancestors | {edit.path}
+        or any(before[path][:2] != ("040000", "tree") or after[path][:2] != before[path][:2]
+               for path in ancestors)
+    ):
+        raise GitHubError("proposed Git tree differs outside the verified source edit")
+
+
+def _commit_tree(http: PublicationHTTP, sha: str) -> tuple[dict, str]:
+    commit = http.commit(sha)
+    if commit.get("sha") != sha:
+        raise GitHubError("publication commit identity did not match")
+    return commit, _sha(_object(commit.get("tree")).get("sha"))
+
+
+def _require_fresh_base(http: PublicationHTTP, branch: str, head: str) -> None:
+    if http.ref(branch) != head:
+        raise GitHubError("repository base moved away from the authorized failed commit")
+
+
+def _require_fresh_branch(http: PublicationHTTP, branch: str, commit: str) -> None:
+    if http.ref(branch) != commit:
+        raise GitHubError("repair branch moved away from the verified commit")
+
+
+def _require_repair_commit(
+    commit: dict, tree: str, head: str, expected_tree: str, message: str
+) -> None:
+    parents = commit.get("parents")
+    if (
+        tree != expected_tree
+        or not isinstance(parents, list)
+        or len(parents) != 1
+        or _object(parents[0]).get("sha") != head
+        or commit.get("message") not in (message, message + "\n")
+    ):
+        raise GitHubError("repair branch has a conflicting commit")
+
+
+def _evidence_body(failure: GitHubFailure, edit: _VerifiedEdit) -> str:
+    source = failure.metadata
+    url = f"https://github.com/{source['repository']}/actions/runs/{source['run_id']}"
+    return (
+        "## Isolated repair evidence\n\n"
+        f"- [Failed GitHub Actions run]({url}), attempt {source['run_attempt']}, "
+        f"job {source['job_id']}\n"
+        f"- Reviewed workflow SHA-256 `{source['workflow_sha256']}`\n"
+        f"- Failed commit `{source['head_sha']}` and tree `{source['tree_sha']}`\n"
+        f"- Local baseline: {edit.failed} failed, {edit.passed - edit.failed} passed\n"
+        f"- Candidate: {edit.passed} passed under the same isolated pytest command\n"
+        f"- Pinned validator image `{VALIDATOR_IMAGE}`, cleanup confirmed\n"
+        f"- Model `{K2_MODEL}`, llama.cpp build {LLAMA_BUILD}, "
+        f"candidate patch SHA-256 `{edit.patch_sha256}`\n\n"
+        "The patch policy admitted one existing Python return expression. "
+        "GitHub and isolated pytest failure counts agreed. "
+        "The isolated environment covers the approved Python test profile. "
+        "Review the diff before taking further action.\n"
+    )
+
+
+def _matching_pull(
+    matches: list[dict], profile: GitHubProfile, branch: str, base: str,
+    head: str, commit: str, title: str, body: str,
+) -> int | None:
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise GitHubError("multiple pull requests match the repair branch")
+    pull = _object(matches[0])
+    if (
+        pull.get("state") != "open"
+        or not _positive_id(pull.get("number"))
+        or pull.get("title") != title
+        or pull.get("body") != body
+    ):
+        raise GitHubError("existing pull request is closed or conflicts with the verified repair")
+    for role, ref, sha in (("head", branch, commit), ("base", base, head)):
+        endpoint = _object(pull.get(role))
+        repo = _object(endpoint.get("repo"))
+        if (
+            endpoint.get("ref") != ref or endpoint.get("sha") != sha
+            or not _same_id(repo.get("id"), profile.repository_id)
+            or repo.get("full_name") != profile.repository
+        ):
+            raise GitHubError("pull request head or base does not match the authorized repair")
+    return pull["number"]
+
+
+def publish_verified(
+    open_http: Callable[[], PublicationHTTP],
+    profile: GitHubProfile,
+    failure: GitHubFailure,
+    repair: dict,
+    model_runtime: dict,
+    expected_head: str,
+    publication: dict,
+) -> None:
+    """Create one immutable repair branch and pull request, or reconcile an exact match."""
+    publication["status"] = "blocked"
+    edit = eligible_candidate(profile, failure, repair, model_runtime, expected_head)
+    source = failure.metadata
+    branch = f"codex/repair-{source['run_id']}-{expected_head[:12]}"
+    base = source.get("head_branch")
+    if not isinstance(base, str) or branch == base:
+        raise GitHubError("expected an authorized default-branch workflow run")
+    base_tree = _sha(source.get("tree_sha"))
+    title = f"Repair failed CI run {source['run_id']}"
+    body = _evidence_body(failure, edit)
+    message = f"{title}\n\nVerified patch SHA-256: {edit.patch_sha256}"
+    publication.update(branch=branch, expected_head=expected_head, patch_sha256=edit.patch_sha256)
+
+    http = open_http()
+    repository = http.repository()
+    if (
+        not _same_id(repository.get("id"), profile.repository_id)
+        or repository.get("full_name") != profile.repository
+        or repository.get("fork") is not False
+        or repository.get("default_branch") != base
+    ):
+        raise GitHubError("publication repository or default branch differs from the failed run")
+    _require_fresh_base(http, base, expected_head)
+    _, tree = _commit_tree(http, expected_head)
+    if tree != base_tree:
+        raise GitHubError("failed commit tree differs from the immutable intake")
+    before = _tree_entries(http, base_tree)
+
+    branch_sha = http.ref(branch)
+    if branch_sha is None:
+        publication["branch_state"] = "absent"
+        if http.find_pulls(branch):
+            raise GitHubError("a previous pull request already used the repair branch")
+        tree = http.create_tree(base_tree, edit.path, edit.after)
+        _require_tree_change(before, _tree_entries(http, tree), edit)
+        branch_sha = http.create_commit(tree, expected_head, message)
+        commit, commit_tree = _commit_tree(http, branch_sha)
+        _require_repair_commit(commit, commit_tree, expected_head, tree, message)
+        _require_fresh_base(http, base, expected_head)
+        publication["branch_state"] = "requested"
+        # A timeout or a concurrent publisher can leave the intended ref in place.
+        with suppress(GitHubError):
+            http.create_branch(branch, branch_sha)
+        _require_fresh_branch(http, branch, branch_sha)
+    else:
+        commit, tree = _commit_tree(http, branch_sha)
+        _require_tree_change(before, _tree_entries(http, tree), edit)
+        _require_repair_commit(commit, tree, expected_head, tree, message)
+    publication.update(branch_state="confirmed", repair_commit=branch_sha)
+
+    number = _matching_pull(
+        http.find_pulls(branch), profile, branch, base, expected_head, branch_sha, title, body
+    )
+    if number is None:
+        publication["pull_request_state"] = "absent"
+        _require_fresh_branch(http, branch, branch_sha)
+        _require_fresh_base(http, base, expected_head)
+        publication["pull_request_state"] = "requested"
+        try:
+            created = http.create_pull(branch, base, title, body)
+        except GitHubError:
+            # Read once after an ambiguous response. A second POST could duplicate the PR.
+            matches = http.find_pulls(branch)
+        else:
+            matches = [created]
+        number = _matching_pull(
+            matches, profile, branch, base, expected_head, branch_sha, title, body
+        )
+        if number is None:
+            raise GitHubError("pull request creation could not be confirmed")
+
+    publication.update(
+        pull_request_state="confirmed",
+        pull_request_number=number,
+        pull_request_url=f"https://github.com/{profile.repository}/pull/{number}",
+    )
+    _require_fresh_branch(http, branch, branch_sha)
+    _require_fresh_base(http, base, expected_head)
+    publication["status"] = "published"

@@ -7,10 +7,12 @@ Python projects. M02 adds a deliberately narrow local repair loop for frozen,
 controlled Python fixtures: local Ollama inference, deterministic patch
 admission, and a Docker validator. M03 connects that loop to manually selected
 GitHub Actions failure evidence through a read-only GitHub App.
+M04 adds an explicit publication command for a verified repair.
 
 The provisional M03 model is the checksum-pinned K2-Horizon 7B Q8_0
-checkpoint served by llama.cpp b12823 at a maximum 16K context. Use ordinary
-effort first and a bounded increase after useful retry feedback. Model
+checkpoint served by llama.cpp b12823. The normal context is 8K. Use 16K
+only when the host has memory headroom. Use ordinary effort first and a
+bounded increase after useful retry feedback. Model
 comparisons, downloads, context trials and fine-tuning research are frozen.
 Preserve historical evidence and existing user-owned models, processes and
 OrbStack resources.
@@ -82,8 +84,13 @@ and terminal outcome. Candidate execution stays in the container.
   raw job logs out of reports and Git. The repair command uses the metadata-only
   report for GitHub intake.
 - M03 supports manual reads, disposable baseline reproduction, and a bounded
-  K2 attempt under the original return-expression policy. Branch publishing,
-  PR creation, workflow writes, merges, deployments and approvals remain deferred.
+  K2 attempt under the original return-expression policy.
+- M04 requires explicit publication for a verified candidate from the same
+  invocation and a reviewed failed head that still matches the default branch.
+  Use a separate repo-scoped App token for Contents and Pull requests write
+  access. Create only a deterministic repair branch and a reviewable pull
+  request. Workflow writes, base-branch changes, merges, deployments and
+  approvals are prohibited.
 
 ## Evidence vocabulary
 

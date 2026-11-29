@@ -199,7 +199,7 @@ class GitHubActionsGateway:
             and response.get("fork") is False
         )
 
-    def _run(self, run_id: int) -> tuple[str, str, int, int]:
+    def _run(self, run_id: int) -> tuple[str, str, str, int, int]:
         response = self._http.get_json(f"{self._repo_path}/actions/runs/{run_id}")
         if not all(
             (
@@ -228,7 +228,7 @@ class GitHubActionsGateway:
         head_sha = _sha(response.get("head_sha"))
         if commit.get("id") != head_sha:
             raise GitHubError("workflow head commit identity mismatch")
-        return head_sha, _sha(commit.get("tree_id")), attempt, workflow_id
+        return head_sha, _sha(commit.get("tree_id")), branch, attempt, workflow_id
 
     def _job(self, run_id: int, attempt: int, head_sha: str) -> tuple[int, int]:
         response = self._http.get_json(
@@ -336,7 +336,7 @@ class GitHubActionsGateway:
             raise GitHubError("repository or run is outside the authorized intake profile")
         if not self._repo_matches(self._http.get_json(self._repo_path)):
             raise GitHubError("GitHub repository identity does not match owner authorization")
-        head_sha, tree_sha, attempt, workflow_id = self._run(run_id)
+        head_sha, tree_sha, branch, attempt, workflow_id = self._run(run_id)
         job_id, step_number = self._job(run_id, attempt, head_sha)
         files, source_bytes = self._snapshot(head_sha, tree_sha)
         raw_log = self._http.get_job_log(f"{self._repo_path}/actions/jobs/{job_id}/logs")
@@ -370,6 +370,7 @@ class GitHubActionsGateway:
                 "run_event": "push",
                 "run_conclusion": "failure",
                 "head_sha": head_sha,
+                "head_branch": branch,
                 "tree_sha": tree_sha,
                 "job_id": job_id,
                 "job_name": self._profile.job_name,

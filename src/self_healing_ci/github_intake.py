@@ -10,9 +10,9 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .ci_logs import pytest_pass_count
-from .github_gateway import GitHubActionsGateway, GitHubProfile
+from .github_gateway import GitHubActionsGateway, GitHubProfile, _sha
 from .github_http import GitHubError, GitHubHTTP
-from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2RepairSession
+from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2_CONTEXT, K2RepairSession
 from .llama_model import K2_MODEL
 from .ports import GitHubGateway
 from .repair import repair_repository
@@ -21,7 +21,7 @@ from .workspace import write_snapshot
 
 _PROVENANCE_FIELDS = (
     "repository", "repository_id", "workflow_id", "workflow_path", "workflow_sha256",
-    "run_id", "run_attempt", "run_event", "run_conclusion", "head_sha", "tree_sha",
+    "run_id", "run_attempt", "run_event", "run_conclusion", "head_sha", "head_branch", "tree_sha",
     "job_id", "job_name", "step_number", "step_name", "job_log_bytes",
     "pytest_failed_count", "python_file_count", "python_source_bytes",
 )
@@ -99,7 +99,7 @@ def _profile_from_environment(
 
 def _run(
     repository: str, run_id: int, profile: GitHubProfile, result: dict,
-    server: Path, artifact: Path,
+    server: Path, artifact: Path, context: int, expected_head: str | None,
 ) -> None:
     # Validate operator authorization before the controller contacts GitHub or starts K2.
     if repository != profile.repository or not 0 < run_id < 2**63:
@@ -109,9 +109,11 @@ def _run(
     )
     failure = gateway.retrieve_workflow_failure(repository, run_id)
     result["github"] = {key: failure.metadata[key] for key in _PROVENANCE_FIELDS}
+    if expected_head is not None and failure.evidence.commit_sha != expected_head:
+        raise GitHubError("failed commit does not match the approved publication head")
     result["stage"] = "repair"
     with ExitStack() as resources:
-        model = K2RepairSession(resources, server, artifact)
+        model = K2RepairSession(resources, server, artifact, context)
         result["model_runtime"] = model.metadata
         temporary = resources.enter_context(
             tempfile.TemporaryDirectory(prefix="self-healing-ci-github-")
@@ -127,6 +129,15 @@ def _run(
             expected_failed_count=failure.metadata["pytest_failed_count"],
         )
     result.update(_repair_summary(repair))
+    if expected_head is not None and result["outcome"] == "verified":
+        from .github_publish import publish_verified
+        from .github_write_http import GitHubWriteHTTP
+
+        result["stage"] = "github_publication"
+        publish_verified(
+            lambda: GitHubWriteHTTP.from_environment(repository, profile.repository_id),
+            profile, failure, repair, model.metadata, expected_head, result["publication"],
+        )
 
 
 def repair_github(
@@ -140,20 +151,27 @@ def repair_github(
     output: Path,
     server: Path = DEFAULT_SERVER,
     artifact: Path = DEFAULT_MODEL_FILE,
+    context: int = K2_CONTEXT,
+    expected_head: str | None = None,
 ) -> int:
-    """Read one authorized CI failure and attempt a verified local K2 repair."""
+    """Repair one CI failure and publish only on explicit commit-bound opt-in."""
+    milestone = "M03" if expected_head is None else "M04"
     try:
         fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
-        print("M03 blocked. Choose a new writable report path.")
+        print(f"{milestone} blocked. Choose a new writable report path.")
         return 2
     with os.fdopen(fd, "w", encoding="utf-8") as report:
         result = {
             "schema": 1, "stage": "github_intake", "outcome": "blocked", "model": K2_MODEL,
         }
+        if expected_head is not None:
+            result["publication"] = {"status": "blocked"}
         try:
             profile = _profile_from_environment(workflow_path, workflow_sha256, job_name, step_name)
-            _run(repository, run_id, profile, result, server, artifact)
+            if expected_head is not None:
+                _sha(expected_head)
+            _run(repository, run_id, profile, result, server, artifact, context, expected_head)
         except GitHubError as error:
             # Transport and gateway exceptions are fixed diagnostics without response content.
             result["reason"] = str(error)
@@ -161,8 +179,12 @@ def repair_github(
             result["reason"] = "isolated repair or snapshot could not complete"
         json.dump(result, report, indent=2)
         report.write("\n")
-    print(f"M03 {result['stage']} outcome: {result['outcome']}.")
+    print(f"{milestone} {result['stage']} outcome: {result['outcome']}.")
+    if expected_head is not None:
+        print(f"Pull request publication {result['publication']['status']}.")
     if "reason" in result:
         print(result["reason"])
         return 2
+    if expected_head is not None and result["outcome"] == "verified":
+        return 0 if result["publication"]["status"] == "published" else 2
     return 0 if result["outcome"] == "verified" else 1

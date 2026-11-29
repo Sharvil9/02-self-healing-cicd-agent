@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .fixture_baseline import main as run_fixture_baseline
-from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER
+from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2_CONTEXT, K2_CONTEXTS
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -36,25 +36,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     github = subparsers.add_parser(
         "repair-github", help="attempt an isolated K2 repair for an authorized failed GitHub run"
     )
-    github.add_argument("repository", help="approved repository in OWNER/REPO form")
-    github.add_argument("run_id", type=int, help="numeric GitHub Actions workflow run ID")
-    github.add_argument("--workflow-path", default=".github/workflows/ci.yml")
-    github.add_argument("--workflow-sha256", required=True, help="SHA-256 of the reviewed workflow")
-    github.add_argument("--job-name", default="pytest")
-    github.add_argument("--step-name", default="Run pytest")
-    github.add_argument("--llama-server", type=Path, default=DEFAULT_SERVER)
-    github.add_argument("--model-file", type=Path, default=DEFAULT_MODEL_FILE)
-    github.add_argument("--output", type=Path, required=True, help="new metadata-only JSON report")
+    publish = subparsers.add_parser(
+        "publish-github", help="verify a repair and publish an authorized pull request"
+    )
+    publish.add_argument("--expected-head", required=True, help="approved failed commit SHA")
+    for command in (github, publish):
+        command.add_argument("repository", help="approved repository in OWNER/REPO form")
+        command.add_argument("run_id", type=int, help="numeric GitHub Actions workflow run ID")
+        command.add_argument("--workflow-path", default=".github/workflows/ci.yml")
+        command.add_argument(
+            "--workflow-sha256", required=True, help="SHA-256 of the reviewed workflow"
+        )
+        command.add_argument("--job-name", default="pytest")
+        command.add_argument("--step-name", default="Run pytest")
+        command.add_argument("--llama-server", type=Path, default=DEFAULT_SERVER)
+        command.add_argument("--model-file", type=Path, default=DEFAULT_MODEL_FILE)
+        command.add_argument("--context-tokens", type=int, choices=K2_CONTEXTS, default=K2_CONTEXT)
+        command.add_argument("--output", type=Path, required=True, help="new metadata-only report")
 
     args = parser.parse_args(argv)
-    if args.command == "repair-github":
+    if args.command in {"repair-github", "publish-github"}:
         from .github_intake import repair_github
 
         return repair_github(
             args.repository, args.run_id, workflow_path=args.workflow_path,
             workflow_sha256=args.workflow_sha256, job_name=args.job_name,
             step_name=args.step_name, output=args.output,
-            server=args.llama_server, artifact=args.model_file,
+            server=args.llama_server, artifact=args.model_file, context=args.context_tokens,
+            expected_head=getattr(args, "expected_head", None),
         )
     if args.command == "freeze-evaluation":
         from .evaluation import freeze_inputs

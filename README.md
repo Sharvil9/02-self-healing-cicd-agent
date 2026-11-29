@@ -1,12 +1,10 @@
 # Self-Healing CI/CD Agent
 
-This repository is building a security-conscious agent that will investigate
-failed Python CI runs, propose minimal repairs, validate them in isolation, and
-eventually create reviewable GitHub pull requests after verification.
-
-M03 implements read-only GitHub Actions intake, isolated reproduction and
-repair through the provisionally approved K2-Horizon model. Live verification
-requires an owner-authorized repository, workflow, run and GitHub App.
+This agent investigates failed Python CI runs, proposes minimal repairs, and
+validates them in isolation. M03 demonstrated read-only GitHub Actions intake
+and a genuine K2-Horizon repair on an authorized private repository. M04 adds
+an explicit command to publish verified repairs for human review. Live M04
+publication awaits approval of two repository permissions on the GitHub App.
 The prior model evaluations remain historical. See the
 [M03 verification record](PLAN.md#milestone-03-github-ci-failure-retrieval).
 
@@ -222,10 +220,38 @@ contains provenance, validation counts and cleanup status. Source, signed
 URLs, secrets, raw logs, prompts and model responses stay out of the report.
 The CLI defaults to the installed K2 Q8_0 artifact and b12823 binary. Set
 `--llama-server` and `--model-file` if the same pinned assets are in other
-locations. The model process starts only after matching the failed baseline
-and is stopped at the end of the run. Exit 0 means verified, exit 1 means
+locations. The default context is 8,192 tokens. Use `--context-tokens 16384`
+when the host has memory headroom, or `--context-tokens 4096` to reduce memory
+use. The model process starts only
+after matching the failed baseline, stops when the memory guard trips, and is
+reaped before the report is written. Exit 0 means verified, exit 1 means
 local repair was unverified, and exit 2 means setup or intake was blocked.
 GitHub remains read-only.
+
+## Publish a verified repair
+
+`publish-github` uses the same intake and validation flags as `repair-github`
+and also requires `--expected-head` with the approved failed commit SHA. The
+failed push must be from the current default branch at that exact commit.
+The command verifies a candidate in the same invocation before requesting a
+separate installation token scoped to the allowed repository with **Contents**
+and **Pull requests** read and write access. The intake token remains scoped
+to Actions and Contents read access.
+
+    rtk uv run self-healing-ci publish-github OWNER/REPO RUN_ID \
+        --expected-head FAILED_HEAD_SHA --workflow-sha256 REVIEWED_WORKFLOW_SHA256 \
+        --context-tokens 8192 --output /path/to/new-publication-report.json
+
+Successful publication creates one `codex/repair-…` branch and a pull request
+for human review. The description records the run, failed commit, observed
+test counts, validation image and patch digest. A repeat attempt can recover
+an exact existing submission. Conflicting or closed submissions stop the
+command. The command rechecks the base before creating the branch and pull
+request and records any known partial publication on failure. Exit 0 requires
+verified publication. Exit 1 indicates an unverified repair. Exit 2 indicates
+an intake, configuration or publication blocker. Branch and pull-request
+verification currently uses local test doubles. The agent never merges,
+approves or deploys a repair.
 
 ## M02 evidence and limits
 
@@ -233,8 +259,9 @@ Historical Gemma evidence records two complementary results from the earlier
 milestone. The primary DeepSeek acceptance report is recorded in [PLAN.md](PLAN.md).
 DeepSeek passed both original frozen cases in one run. The adviser approved
 progression to M03 with a documented limitation: the separate rounding probe
-did not reach the failed-candidate-to-model-revision cycle. That requirement
-remains open for M05 and final project acceptance.
+did not reach the failed-candidate-to-model-revision cycle. M03 later
+demonstrated that cycle on the authorized private GitHub demo. M05 will test
+how well the behavior generalizes.
 
 - `evidence/m02-gemma4-12b-run-10-rebuilt-validator/positive.json` — **Verified**:
   genuine local `gemma4:12b` selected `sum(values) + 1` → `sum(values)`.

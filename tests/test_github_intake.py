@@ -3,6 +3,8 @@
 import json
 from unittest.mock import Mock
 
+import pytest
+
 from self_healing_ci import github_intake
 from self_healing_ci.ci_logs import pytest_failure_count, pytest_pass_count
 from self_healing_ci.cli import main
@@ -42,12 +44,21 @@ def test_authorization_and_output_are_checked_before_network(monkeypatch, tmp_pa
     assert original["outcome"] == "blocked" and original["stage"] == "github_intake"
     assert invoke(report) == 2
     assert json.loads(report.read_text()) == original
+    invalid_head = tmp_path / "invalid-head.json"
+    assert main([
+        "publish-github", "example/sample", "101", "--workflow-sha256", "a" * 64,
+        "--expected-head", "main", "--output", str(invalid_head),
+    ]) == 2
+    assert json.loads(invalid_head.read_text())["publication"]["status"] == "blocked"
     authorize.assert_not_called()
 
 
+@pytest.mark.parametrize("publication", [None, "published", "blocked"])
 def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
-    monkeypatch, tmp_path, capsys
+    monkeypatch, tmp_path, capsys, publication
 ):
+    from self_healing_ci import github_publish, github_write_http
+
     monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY", "example/sample")
     monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY_ID", "17")
     authorize = Mock(return_value=object())
@@ -58,7 +69,8 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
     metadata.update(repository="example/sample", run_id=101, pytest_failed_count=1)
     metadata["extra"] = "sensitive canary"
     source = {"src/app.py": b"def answer():\n    return 1\n"}
-    load = Mock(return_value=GitHubFailure(evidence, source, metadata))
+    failure = GitHubFailure(evidence, source, metadata)
+    load = Mock(return_value=failure)
     gateway = Mock()
     gateway.retrieve_workflow_failure = load
     monkeypatch.setattr(github_intake, "GitHubActionsGateway", Mock(return_value=gateway))
@@ -69,7 +81,10 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
         metadata={"cleanup_confirmed": True, "extra": "sensitive canary"},
     )
 
+    snapshots = []
+
     def loop(snapshot, model, **kwargs):
+        snapshots.append(snapshot)
         assert (snapshot / "src/app.py").read_bytes() == source["src/app.py"]
         assert model.model == K2_MODEL and model.process is None
         assert kwargs["ci_failure"] == evidence and kwargs["expected_failed_count"] == 1
@@ -89,11 +104,37 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
         }
 
     monkeypatch.setattr(github_intake, "repair_repository", loop)
+    writer_auth = Mock(return_value=object())
+    monkeypatch.setattr(github_write_http.GitHubWriteHTTP, "from_environment", writer_auth)
+
+    def publish(open_http, profile, received, repair, runtime, expected_head, report):
+        assert not snapshots[0].exists()
+        assert received is failure and repair["outcome"] == "verified"
+        assert expected_head == evidence.commit_sha and profile.repository_id == 17
+        assert open_http() is writer_auth.return_value
+        if publication == "blocked":
+            raise github_intake.GitHubError("publication token was refused")
+        report["status"] = "published"
+
+    publisher = Mock(side_effect=publish)
+    monkeypatch.setattr(github_publish, "publish_verified", publisher)
     output = tmp_path / "report.json"
-    assert invoke(output) == 0
+    if publication is None:
+        assert invoke(output) == 0
+        publisher.assert_not_called()
+        writer_auth.assert_not_called()
+    else:
+        assert main([
+            "publish-github", "example/sample", "101", "--workflow-sha256", "a" * 64,
+            "--expected-head", evidence.commit_sha, "--output", str(output),
+        ]) == (0 if publication == "published" else 2)
+        publisher.assert_called_once()
+        writer_auth.assert_called_once_with("example/sample", 17)
     assert "sensitive canary" not in output.read_text() + capsys.readouterr().out
     result = json.loads(output.read_text())
     assert result["github"]["run_id"] == 101 and result["outcome"] == "verified"
+    if publication is not None:
+        assert result["publication"]["status"] == publication
     assert result["baseline"]["cleanup_confirmed"]
     assert result["failure_stage"] is None
     assert result["ci_reproduced"] is True and result["model"] == K2_MODEL

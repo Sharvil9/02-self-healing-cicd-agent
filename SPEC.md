@@ -226,7 +226,9 @@ untrusted.
 After a matching isolated baseline failure, the controller starts the
 checksum-pinned K2 Q8_0 model in an owned llama.cpp b12823 process. The
 server uses authenticated loopback, an empty environment, offline operation,
-one 16K slot and no context shifting. A memory guard monitors the session.
+one 8K slot by default, and no context shifting. The verified 16K slot is
+available when the host has memory headroom. The memory guard stops the
+owned process if memory pressure exceeds the existing limit.
 The two-call budget starts with low effort and escalates to medium only
 with policy or test-failure feedback. The patch policy admits only existing
 return expressions and the candidate runs against the same test profile in
@@ -236,3 +238,27 @@ The validator and inference process receive no GitHub credentials. Reports
 contain provenance, model and patch digests, dispositions and cleanup facts.
 Source, raw logs, prompts and reasoning stay out of the report. GitHub
 access stays read-only.
+
+### M04 manual publication boundary
+
+`publish-github` requires the approved failed commit SHA and a verified
+candidate from the same read-only intake and isolated repair invocation.
+Before requesting write access it checks matched baseline and passing test
+counts, cleanup, immutable source hashes, and the exact bytes reproduced by
+reapplying the admitted patch. A metadata report alone grants no authority.
+
+The publisher uses a separate GitHub App installation token narrowed to the
+authorized numeric repository with Contents and Pull requests write access.
+It checks the repository identity, the default branch of the reviewed push,
+and the current base SHA and tree. It verifies the new tree represents only
+the admitted source edit and the new commit has the failed SHA as its sole
+parent. It creates only the deterministic repair ref and a pull request for
+human review. It looks up existing submissions by repair branch across all
+states and bases, and reconciles ambiguous creation responses before it
+reports a result.
+
+GitHub's pull-request API accepts a named base ref. The publisher rechecks
+that ref before submission and verifies the returned head and base SHAs.
+A concurrent change can leave a branch or pull request requiring review.
+The report records the known partial state. The publisher has no path to
+rewrite refs, change the default branch, merge, approve or deploy.
