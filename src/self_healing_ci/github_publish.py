@@ -12,6 +12,7 @@ from typing import Protocol
 
 from .ci_logs import pytest_failure_counts, pytest_pass_count
 from .contracts import PatchCandidate
+from .github_checkpoint import SavedCheckpoint
 from .github_gateway import (
     MAX_TREE_ENTRIES,
     GitHubFailure,
@@ -73,8 +74,10 @@ def eligible_candidate(
     profile: GitHubProfile,
     failure: GitHubFailure,
     repair: dict,
-    model_runtime: dict,
+    model_runtime: dict | None,
     expected_head: str,
+    *,
+    checkpoint: SavedCheckpoint | None = None,
 ) -> _VerifiedEdit:
     """Recover only the exact bytes validated by the trusted repair controller."""
     source = failure.metadata
@@ -98,18 +101,31 @@ def eligible_candidate(
         raise GitHubError("repair is outside the authorized failed run and workflow")
     if (
         repair.get("outcome") != "verified"
-        or repair.get("model") != K2_MODEL
         or repair.get("original_preserved") is not True
         or repair.get("ci_reproduced") is not True
         or repair.get("original_sha256") != hashes(failure.files)
         or not repair.get("attempts")
-        or model_runtime.get("artifact_sha256") != K2_SHA256
-        or model_runtime.get("runtime_build") != LLAMA_BUILD
-        or model_runtime.get("context_tokens") not in K2_CONTEXTS
-        or model_runtime.get("reaped") is not True
-        or model_runtime.get("interruption") is not None
     ):
         raise GitHubError("repair is ineligible for publication")
+    if checkpoint is None:
+        if (
+            repair.get("model") != K2_MODEL
+            or model_runtime is None
+            or model_runtime.get("artifact_sha256") != K2_SHA256
+            or model_runtime.get("runtime_build") != LLAMA_BUILD
+            or model_runtime.get("context_tokens") not in K2_CONTEXTS
+            or model_runtime.get("reaped") is not True
+            or model_runtime.get("interruption") is not None
+        ):
+            raise GitHubError("repair lacks a verified K2 session")
+    elif (
+        model_runtime is not None
+        or repair.get("model") is not None
+        or repair.get("candidate_source") != "checkpoint"
+        or repair.get("inference") != []
+        or repair.get("counters", {}).get("model_calls") != 0
+    ):
+        raise GitHubError("repair lacks fresh isolated checkpoint verification")
 
     try:
         baseline = pytest_failure_counts(_verified_log(repair["baseline"], exit_code=1))
@@ -126,12 +142,14 @@ def eligible_candidate(
             raise GitHubError("repair does not corroborate the complete baseline test count")
         record = attempt["candidate"]
         candidate = PatchCandidate(**record)
-        if (
-            candidate.producer != K2_MODEL
-            or len(candidate.changed_paths) != 1
-            or not any(response.get("candidate") == record for response in repair["inference"])
-        ):
+        if candidate.producer != K2_MODEL or len(candidate.changed_paths) != 1:
             raise GitHubError("verified candidate must change one existing source file")
+        patch_digest = hashlib.sha256(candidate.patch.encode()).hexdigest()
+        if checkpoint is None:
+            if not any(response.get("candidate") == record for response in repair["inference"]):
+                raise GitHubError("verified repair has no matching K2 proposal")
+        elif candidate != checkpoint.candidate or patch_digest != checkpoint.patch_sha256:
+            raise GitHubError("revalidated patch differs from the checkpoint")
         path = candidate.changed_paths[0]
         original = failure.files[path]
         with tempfile.TemporaryDirectory(prefix="self-healing-ci-publication-") as temporary:
@@ -144,13 +162,14 @@ def eligible_candidate(
             content == original
             or hashes(reconstructed) != attempt["candidate_sha256"]
             or reconstructed != {**failure.files, path: content}
+            or (checkpoint is not None
+                and hashlib.sha256(content).hexdigest() != checkpoint.candidate_sha256)
         ):
             raise GitHubError("reconstructed candidate differs from verified candidate")
     except (KeyError, TypeError, ValueError, OSError):
         raise GitHubError("could not reconstruct the verified candidate") from None
     return _VerifiedEdit(
-        path, original, content, hashlib.sha256(candidate.patch.encode()).hexdigest(),
-        baseline[0], passed,
+        path, original, content, patch_digest, baseline[0], passed,
     )
 
 
@@ -283,13 +302,17 @@ def publish_verified(
     profile: GitHubProfile,
     failure: GitHubFailure,
     repair: dict,
-    model_runtime: dict,
+    model_runtime: dict | None,
     expected_head: str,
     publication: dict,
+    *,
+    checkpoint: SavedCheckpoint | None = None,
 ) -> None:
     """Create one immutable repair branch and pull request, or reconcile an exact match."""
-    publication["status"] = "blocked"
-    edit = eligible_candidate(profile, failure, repair, model_runtime, expected_head)
+    publication.update(status="blocked", mutation_requests=0)
+    edit = eligible_candidate(
+        profile, failure, repair, model_runtime, expected_head, checkpoint=checkpoint,
+    )
     source = failure.metadata
     branch = f"codex/repair-{source['run_id']}-{expected_head[:12]}"
     base = source.get("head_branch")
@@ -321,14 +344,17 @@ def publish_verified(
         publication["branch_state"] = "absent"
         if http.find_pulls(branch):
             raise GitHubError("a previous pull request already used the repair branch")
+        publication["mutation_requests"] += 1
         tree = http.create_tree(base_tree, edit.path, edit.after)
         _require_tree_change(before, _tree_entries(http, tree), edit)
+        publication["mutation_requests"] += 1
         branch_sha = http.create_commit(tree, expected_head, message)
         commit, commit_tree = _commit_tree(http, branch_sha)
         _require_repair_commit(commit, commit_tree, expected_head, tree, message)
         _require_fresh_base(http, base, expected_head)
         publication["branch_state"] = "requested"
         # A timeout or a concurrent publisher can leave the intended ref in place.
+        publication["mutation_requests"] += 1
         with suppress(GitHubError):
             http.create_branch(branch, branch_sha)
         _require_fresh_branch(http, branch, branch_sha)
@@ -346,6 +372,7 @@ def publish_verified(
         _require_fresh_branch(http, branch, branch_sha)
         _require_fresh_base(http, base, expected_head)
         publication["pull_request_state"] = "requested"
+        publication["mutation_requests"] += 1
         try:
             created = http.create_pull(branch, base, title, body)
         except GitHubError:

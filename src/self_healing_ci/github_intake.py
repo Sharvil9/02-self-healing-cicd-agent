@@ -25,6 +25,11 @@ _PROVENANCE_FIELDS = (
     "job_id", "job_name", "step_number", "step_name", "job_log_bytes",
     "pytest_failed_count", "python_file_count", "python_source_bytes",
 )
+_CHECKPOINT_FIELDS = (
+    "repository", "repository_id", "workflow_id", "workflow_path", "workflow_sha256",
+    "run_id", "run_attempt", "run_event", "run_conclusion", "head_sha", "head_branch", "tree_sha",
+    "job_id", "job_name", "step_number", "step_name", "pytest_failed_count",
+)
 VALIDATOR_IMAGE = "sha256:dbbd75b2f6343c65c759a3be758b478a4b5dd71cf84a44f2ba60d32e84dd5f62"
 
 
@@ -100,10 +105,15 @@ def _profile_from_environment(
 def _run(
     repository: str, run_id: int, profile: GitHubProfile, result: dict,
     server: Path, artifact: Path, context: int, expected_head: str | None,
+    save_candidate: Path | None, resume_candidate: Path | None,
 ) -> None:
     # Validate operator authorization before the controller contacts GitHub or starts K2.
     if repository != profile.repository or not 0 < run_id < 2**63:
         raise GitHubError("repository or run is outside the authorized intake profile")
+    from . import github_checkpoint
+
+    if save_candidate is not None:
+        github_checkpoint.check_checkpoint_destination(save_candidate)
     gateway: GitHubGateway = GitHubActionsGateway(
         GitHubHTTP.from_environment(profile.repository_id), profile
     )
@@ -111,32 +121,52 @@ def _run(
     result["github"] = {key: failure.metadata[key] for key in _PROVENANCE_FIELDS}
     if expected_head is not None and failure.evidence.commit_sha != expected_head:
         raise GitHubError("failed commit does not match the approved publication head")
+    provenance = {key: failure.metadata[key] for key in _CHECKPOINT_FIELDS}
+    saved = None
+    if resume_candidate is not None:
+        saved = github_checkpoint.load_checkpoint(resume_candidate, provenance)
+        result.update(candidate_source="checkpoint", model=None)
     result["stage"] = "repair"
+    runtime = None
     with ExitStack() as resources:
-        model = K2RepairSession(resources, server, artifact, context)
-        result["model_runtime"] = model.metadata
+        model = None
+        if saved is None:
+            model = K2RepairSession(resources, server, artifact, context)
+            runtime = result["model_runtime"] = model.metadata
         temporary = resources.enter_context(
             tempfile.TemporaryDirectory(prefix="self-healing-ci-github-")
         )
         snapshot = Path(temporary) / "source"
         write_snapshot(failure.files, snapshot)
-        repair = repair_repository(
-            snapshot,
-            model,
-            image=VALIDATOR_IMAGE,
-            budget=RepairBudget(2, 2, 8),
-            ci_failure=failure.evidence,
-            expected_failed_count=failure.metadata["pytest_failed_count"],
-        )
+        options = {
+            "image": VALIDATOR_IMAGE,
+            "budget": RepairBudget(2, 2, 8),
+            "ci_failure": failure.evidence,
+            "expected_failed_count": failure.metadata["pytest_failed_count"],
+        }
+        if saved is not None:
+            options["saved_candidate"] = saved.candidate
+        repair = repair_repository(snapshot, model, **options)
     result.update(_repair_summary(repair))
     if expected_head is not None and result["outcome"] == "verified":
-        from .github_publish import publish_verified
+        from .contracts import PatchCandidate
+        from .github_publish import eligible_candidate, publish_verified
         from .github_write_http import GitHubWriteHTTP
 
         result["stage"] = "github_publication"
+        if save_candidate is not None:
+            edit = eligible_candidate(profile, failure, repair, runtime, expected_head)
+            attempt = repair["attempts"][-1]
+            github_checkpoint.save_checkpoint(
+                save_candidate, provenance, PatchCandidate(**attempt["candidate"]),
+                hashlib.sha256(edit.after).hexdigest(),
+                result["attempts"][-1]["validation"],
+            )
+            result["candidate_saved"] = True
         publish_verified(
             lambda: GitHubWriteHTTP.from_environment(repository, profile.repository_id),
-            profile, failure, repair, model.metadata, expected_head, result["publication"],
+            profile, failure, repair, runtime, expected_head, result["publication"],
+            checkpoint=saved,
         )
 
 
@@ -153,6 +183,8 @@ def repair_github(
     artifact: Path = DEFAULT_MODEL_FILE,
     context: int = K2_CONTEXT,
     expected_head: str | None = None,
+    save_candidate: Path | None = None,
+    resume_candidate: Path | None = None,
 ) -> int:
     """Repair one CI failure and publish only on explicit commit-bound opt-in."""
     milestone = "M03" if expected_head is None else "M04"
@@ -171,7 +203,15 @@ def repair_github(
             profile = _profile_from_environment(workflow_path, workflow_sha256, job_name, step_name)
             if expected_head is not None:
                 _sha(expected_head)
-            _run(repository, run_id, profile, result, server, artifact, context, expected_head)
+            if (
+                ((save_candidate or resume_candidate) and expected_head is None)
+                or (save_candidate is not None and resume_candidate is not None)
+            ):
+                raise GitHubError("a single candidate checkpoint requires explicit publication")
+            _run(
+                repository, run_id, profile, result, server, artifact, context, expected_head,
+                save_candidate, resume_candidate,
+            )
         except GitHubError as error:
             # Transport and gateway exceptions are fixed diagnostics without response content.
             result["reason"] = str(error)

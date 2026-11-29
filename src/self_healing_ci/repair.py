@@ -65,8 +65,14 @@ def repair_repository(
     ci_failure: FailureEvidence | None = None,
     expected_failed_count: int | None = None,
     pilot: PilotRepair | None = None,
+    saved_candidate: PatchCandidate | None = None,
 ) -> dict:
     """Return evidence; never write to the original repository or retry transport failures."""
+    replaying = saved_candidate is not None
+    if replaying and (
+        ci_failure is None or model is not None or pilot is not None or oracle is not None
+    ):
+        raise ValueError("saved candidate requires GitHub validation without a model or oracle")
     if ci_failure is not None and (
         ci_failure.workflow_run_id is None
         or type(expected_failed_count) is not int
@@ -86,6 +92,8 @@ def repair_repository(
         "inference": [],
         "rejected_proposals": [],
     }
+    if replaying:
+        report["candidate_source"] = "checkpoint"
     original = read_snapshot(repository)
     report["original_sha256"] = hashes(original)
     snapshot_digest = hashlib.sha256(
@@ -155,7 +163,7 @@ def repair_repository(
                     else "isolated baseline failure count differed"
                 )
                 run.transition(RepairState.BLOCKED, reason)
-            elif model is None:
+            elif model is None and not replaying:
                 run.transition(RepairState.BLOCKED, "no model approved for this repair mode")
             else:
                 run.transition(RepairState.TRIAGED, "isolated baseline failure captured")
@@ -198,35 +206,38 @@ def repair_repository(
                 if run.attempts_used >= run.budget.max_attempts:
                     run.transition(RepairState.EXHAUSTED, "repair attempt budget exhausted")
                     break
-                run.consume_model_call()
-                if pilot:
-                    try:
-                        response = model.repair(
-                            evidence, sources, feedback=feedback,
-                            remaining_seconds=time_left() - VALIDATION_CONTROL_SECONDS,
-                        )
-                    except LlamaMalformedResponse as error:
-                        if (
-                            report["invalid_responses"]
-                            or run.model_calls_used >= run.budget.max_model_calls
-                        ):
-                            raise
-                        report["invalid_responses"].append({
-                            "error": str(error), "response": error.raw_response,
-                            "request_json": error.request_json,
-                        })
-                        feedback = (
-                            feedback
-                            + "\nReturn one complete final JSON object matching the schema."
-                        )[-16_000:]
-                        continue
+                if replaying:
+                    candidate = saved_candidate
                 else:
-                    response = model.repair(evidence, sources, feedback=feedback)
-                report["inference"].append(asdict(response))
-                if response.refusal is not None:
-                    run.transition(RepairState.REJECTED, response.refusal)
-                    break
-                candidate = response.candidate
+                    run.consume_model_call()
+                    if pilot:
+                        try:
+                            response = model.repair(
+                                evidence, sources, feedback=feedback,
+                                remaining_seconds=time_left() - VALIDATION_CONTROL_SECONDS,
+                            )
+                        except LlamaMalformedResponse as error:
+                            if (
+                                report["invalid_responses"]
+                                or run.model_calls_used >= run.budget.max_model_calls
+                            ):
+                                raise
+                            report["invalid_responses"].append({
+                                "error": str(error), "response": error.raw_response,
+                                "request_json": error.request_json,
+                            })
+                            feedback = (
+                                feedback
+                                + "\nReturn one complete final JSON object matching the schema."
+                            )[-16_000:]
+                            continue
+                    else:
+                        response = model.repair(evidence, sources, feedback=feedback)
+                    report["inference"].append(asdict(response))
+                    if response.refusal is not None:
+                        run.transition(RepairState.REJECTED, response.refusal)
+                        break
+                    candidate = response.candidate
                 if candidate is None:
                     raise ValueError("model returned neither candidate nor refusal")
                 if pilot and candidate.patch in seen_patches:
@@ -248,6 +259,9 @@ def repair_repository(
                             "reason": str(error),
                         }
                     )
+                    if replaying:
+                        run.transition(RepairState.REJECTED, "saved candidate rejected by policy")
+                        break
                     feedback = (
                         "Previous proposed patch was rejected before execution: "
                         + str(error)
@@ -307,6 +321,9 @@ def repair_repository(
                         else "isolated verification passed"
                     )
                     run.transition(RepairState.VERIFIED, reason)
+                elif replaying:
+                    run.transition(RepairState.TRIAGED, "isolated validation still fails")
+                    run.transition(RepairState.EXHAUSTED, "saved candidate did not verify")
                 else:
                     feedback = (
                         "Previous proposed patch:\n"

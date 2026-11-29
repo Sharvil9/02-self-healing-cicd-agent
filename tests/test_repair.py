@@ -292,3 +292,81 @@ def test_ci_candidate_must_pass_the_full_baseline_test_count(repo, candidate_sum
     )
     assert report["ci_baseline_test_count"] == 2
     assert report["outcome"] == "blocked"
+
+
+@pytest.fixture
+def saved_candidate():
+    patch = "".join(
+        unified_diff(
+            ["def value():\n", "    return 1\n"],
+            ["def value():\n", "    return 2\n"],
+            fromfile="a/src/app.py",
+            tofile="b/src/app.py",
+        )
+    )
+    return PatchCandidate(patch, ("src/app.py",), "saved candidate", "checkpoint")
+
+
+def test_saved_candidate_revalidates_exact_bytes_without_a_model(repo, saved_candidate):
+    original = read_snapshot(repo)
+    expected_candidate = {**original, "src/app.py": b"def value():\n    return 2\n"}
+    validations = [
+        (original, CI_RED),
+        (expected_candidate, replace(PASS, stdout="1 passed in 0.01s")),
+    ]
+
+    class Validator:
+        def __init__(self, snapshot, image):
+            self.snapshot = snapshot
+            assert image == "pinned-test-image"
+
+        def validate(self, request):
+            expected_snapshot, result = validations.pop(0)
+            assert read_snapshot(self.snapshot) == expected_snapshot
+            assert request.commands == (CI_PYTEST,)
+            assert request.repository_revision == CI_FAILURE.commit_sha
+            if result.passed:
+                assert request.candidate == saved_candidate
+            return result
+
+    report = repair_repository(
+        repo, None, image="pinned-test-image", validator_factory=Validator,
+        ci_failure=CI_FAILURE, expected_failed_count=1, saved_candidate=saved_candidate,
+    )
+
+    assert not validations
+    assert report["outcome"] == "verified" and report["ci_reproduced"]
+    assert report["original_preserved"] and read_snapshot(repo) == original
+    assert report["candidate_source"] == "checkpoint"
+    assert report["model"] is None and report["inference"] == []
+    assert report["counters"] == {"attempts": 1, "model_calls": 0, "tool_calls": 4}
+    assert report["attempts"][0]["candidate_sha256"] == hashes(expected_candidate)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "attempts"),
+    [("wrong_baseline", "blocked", 0), ("bad_patch", "rejected", 0), ("still_red", "exhausted", 1)],
+)
+def test_saved_candidate_does_not_retry_failures(repo, saved_candidate, mode, expected, attempts):
+    if mode == "bad_patch":
+        saved_candidate = replace(saved_candidate, changed_paths=("tests/test_app.py",))
+    results = [CI_RED, CI_RED] if mode == "still_red" else [CI_RED]
+    expected_failed_count = 2 if mode == "wrong_baseline" else 1
+    report = repair_repository(
+        repo, None, validator_factory=validator_sequence(results), ci_failure=CI_FAILURE,
+        expected_failed_count=expected_failed_count, saved_candidate=saved_candidate,
+    )
+    assert report["outcome"] == expected
+    assert report["counters"]["attempts"] == attempts
+    assert report["counters"]["model_calls"] == 0
+    assert report["inference"] == []
+
+
+def test_saved_candidate_requires_github_mode_without_alternatives(repo, saved_candidate):
+    with pytest.raises(ValueError, match="requires GitHub validation"):
+        repair_repository(repo, None, saved_candidate=saved_candidate)
+    with pytest.raises(ValueError, match="requires GitHub validation"):
+        repair_repository(
+            repo, SimulatedModel(), ci_failure=CI_FAILURE, expected_failed_count=1,
+            saved_candidate=saved_candidate,
+        )

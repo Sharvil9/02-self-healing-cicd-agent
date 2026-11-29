@@ -40,6 +40,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "publish-github", help="verify a repair and publish an authorized pull request"
     )
     publish.add_argument("--expected-head", required=True, help="approved failed commit SHA")
+    checkpoint = publish.add_mutually_exclusive_group()
+    checkpoint.add_argument(
+        "--save-candidate", type=Path, help="new owner-only patch checkpoint outside the checkout"
+    )
+    checkpoint.add_argument(
+        "--resume-candidate", type=Path, help="revalidate a saved patch without model inference"
+    )
     for command in (github, publish):
         command.add_argument("repository", help="approved repository in OWNER/REPO form")
         command.add_argument("run_id", type=int, help="numeric GitHub Actions workflow run ID")
@@ -64,6 +71,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             step_name=args.step_name, output=args.output,
             server=args.llama_server, artifact=args.model_file, context=args.context_tokens,
             expected_head=getattr(args, "expected_head", None),
+            save_candidate=getattr(args, "save_candidate", None),
+            resume_candidate=getattr(args, "resume_candidate", None),
         )
     if args.command == "freeze-evaluation":
         from .evaluation import freeze_inputs

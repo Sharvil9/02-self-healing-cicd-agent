@@ -2,9 +2,9 @@
 
 This agent investigates failed Python CI runs, proposes minimal repairs, and
 validates them in isolation. M03 demonstrated read-only GitHub Actions intake
-and a genuine K2-Horizon repair on an authorized private repository. M04 adds
-an explicit command to publish verified repairs for human review. Live M04
-publication awaits approval of two repository permissions on the GitHub App.
+and a genuine K2-Horizon repair on an authorized private repository. M04
+demonstrated App-authenticated publication of a verified repair, passing
+GitHub Actions on the repair branch, and checkpoint replay with zero writes.
 The prior model evaluations remain historical. See the
 [M03 verification record](PLAN.md#milestone-03-github-ci-failure-retrieval).
 
@@ -242,6 +242,14 @@ to Actions and Contents read access.
         --expected-head FAILED_HEAD_SHA --workflow-sha256 REVIEWED_WORKFLOW_SHA256 \
         --context-tokens 8192 --output /path/to/new-publication-report.json
 
+Add `--save-candidate /private/directory/candidate.json` to retain the exact
+verified patch before publication. Use an existing owner-only directory
+outside Git. The checkpoint is created with mode `0600` and contains the
+patch, its digest, pinned workflow provenance and validation metadata.
+`--resume-candidate` with the same path and a new report path re-fetches
+the failed run, reapplies the patch and checks it again in OrbStack with
+zero model calls.
+
 Successful publication creates one `codex/repair-…` branch and a pull request
 for human review. The description records the run, failed commit, observed
 test counts, validation image and patch digest. A repeat attempt can recover
@@ -249,8 +257,7 @@ an exact existing submission. Conflicting or closed submissions stop the
 command. The command rechecks the base before creating the branch and pull
 request and records any known partial publication on failure. Exit 0 requires
 verified publication. Exit 1 indicates an unverified repair. Exit 2 indicates
-an intake, configuration or publication blocker. Branch and pull-request
-verification currently uses local test doubles. The agent never merges,
+an intake, configuration or publication blocker. The agent never merges,
 approves or deploys a repair.
 
 ## M02 evidence and limits

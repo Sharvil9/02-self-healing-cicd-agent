@@ -107,9 +107,12 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
     writer_auth = Mock(return_value=object())
     monkeypatch.setattr(github_write_http.GitHubWriteHTTP, "from_environment", writer_auth)
 
-    def publish(open_http, profile, received, repair, runtime, expected_head, report):
+    def publish(
+        open_http, profile, received, repair, runtime, expected_head, report, *, checkpoint,
+    ):
         assert not snapshots[0].exists()
         assert received is failure and repair["outcome"] == "verified"
+        assert checkpoint is None
         assert expected_head == evidence.commit_sha and profile.repository_id == 17
         assert open_http() is writer_auth.return_value
         if publication == "blocked":

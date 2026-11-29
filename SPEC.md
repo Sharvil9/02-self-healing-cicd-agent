@@ -247,6 +247,12 @@ Before requesting write access it checks matched baseline and passing test
 counts, cleanup, immutable source hashes, and the exact bytes reproduced by
 reapplying the admitted patch. A metadata report alone grants no authority.
 
+An explicit checkpoint can retain the verified patch and digest in an
+owner-only, bounded file outside Git. Recovery binds it to freshly
+authenticated run provenance and repeats baseline and candidate
+validation through the same patch policy and pinned sandbox. Historical
+validation metadata is for inspection. A retry records zero model calls.
+
 The publisher uses a separate GitHub App installation token narrowed to the
 authorized numeric repository with Contents and Pull requests write access.
 It checks the repository identity, the default branch of the reviewed push,

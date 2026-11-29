@@ -4,7 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from self_healing_ci.contracts import FailureEvidence
+from self_healing_ci.contracts import FailureEvidence, PatchCandidate
+from self_healing_ci.github_checkpoint import SavedCheckpoint
 from self_healing_ci.github_gateway import GitHubFailure, GitHubProfile
 from self_healing_ci.github_http import GitHubError
 from self_healing_ci.github_intake import VALIDATOR_IMAGE
@@ -200,6 +201,7 @@ def test_publishes_and_reuses_exact_verified_branch_and_pull(handoff, lose_respo
     assert fake.calls == ["tree", "commit", "branch", "pull"]
     assert fake.refs == {"main": HEAD, BRANCH: REPAIR_COMMIT}
     assert report["status"] == "published"
+    assert report["mutation_requests"] == 4
     assert report["branch_state"] == report["pull_request_state"] == "confirmed"
     assert report["pull_request_url"] == f"https://github.com/{REPO}/pull/1"
     body = fake.pulls[0]["body"]
@@ -211,7 +213,38 @@ def test_publishes_and_reuses_exact_verified_branch_and_pull(handoff, lose_respo
     repeat_report = {}
     publish_verified(lambda: fake, *handoff, HEAD, repeat_report)
     assert fake.calls == ["tree", "commit", "branch", "pull"]
-    assert repeat_report == report
+    assert repeat_report == {**report, "mutation_requests": 0}
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_checkpoint_replay_uses_the_same_pr_and_requires_fresh_byte_agreement(handoff, invalid):
+    profile, failure, repair, _ = handoff
+    fake = GitHubFake()
+    first = {}
+    publish_verified(lambda: fake, *handoff, HEAD, first)
+    candidate = PatchCandidate(**repair["attempts"][0]["candidate"])
+    checkpoint = SavedCheckpoint(
+        candidate=candidate,
+        patch_sha256=first["patch_sha256"],
+        candidate_sha256="0" * 64 if invalid else hashlib.sha256(REPAIRED).hexdigest(),
+    )
+    repair.update(
+        model=None, inference=[], candidate_source="checkpoint", counters={"model_calls": 0},
+    )
+    factory = Mock(return_value=fake)
+    replay = {}
+    if invalid:
+        with pytest.raises(GitHubError, match="reconstructed candidate differs"):
+            publish_verified(
+                factory, profile, failure, repair, None, HEAD, replay, checkpoint=checkpoint,
+            )
+        factory.assert_not_called()
+    else:
+        publish_verified(
+            factory, profile, failure, repair, None, HEAD, replay, checkpoint=checkpoint,
+        )
+        assert replay == {**first, "mutation_requests": 0}
+    assert fake.calls == ["tree", "commit", "branch", "pull"]
 
 
 @pytest.mark.parametrize(

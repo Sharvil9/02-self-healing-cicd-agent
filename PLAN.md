@@ -275,9 +275,18 @@ the admitted candidate to the same snapshot, and checks the exact validated
 bytes before minting a repository-scoped write token. It verifies the base,
 creates a deterministic repair branch and opens a reviewable pull request
 with validation evidence. It reconciles ambiguous responses with readback
-and stops on stale or conflicting state. Live publication awaits acceptance
-of the App's Contents and Pull requests write permissions on the demo
-installation. Merge, deployment and approval remain out of scope.
+and stops on stale or conflicting state. Merge, deployment and approval
+remain out of scope.
+
+Live acceptance used a verified GitHub App installation scoped exclusively
+to the private demo. One bounded 8K K2 run reproduced the red baseline,
+revised its first failing candidate, and passed all three tests with the same
+patch digest as M03. The publisher saved the exact patch outside Git and
+opened one pull request. Readback verified the remote candidate bytes, the
+test evidence in the PR, and the unchanged default branch. GitHub Actions
+passed for the repair commit. A separate checkpoint replay repeated isolated
+validation with zero model calls and returned the same PR with zero mutation
+requests. The exact patch and raw private identifiers stay outside Git.
 
 The milestone matrix passed 365 tests with live OrbStack checks enabled.
 The GitHub publication tests use local doubles for stale refs, duplicates,
@@ -286,6 +295,7 @@ additional protection for a previously retargeted pull request. Ruff, both
 lock checks and the wheel and source builds passed. The intentional M01
 test still failed at `11 == 10`. A subsequent 54-test pass covered the
 8K runtime default and the GitHub intake and publication paths.
+The focused checkpoint and publisher verification passed 57 tests.
 
 ## Milestone 05: reliability, security, and evaluation
 

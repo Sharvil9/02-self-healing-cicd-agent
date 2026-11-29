@@ -87,6 +87,7 @@ and terminal outcome. Candidate execution stays in the container.
   K2 attempt under the original return-expression policy.
 - M04 requires explicit publication for a verified candidate from the same
   invocation and a reviewed failed head that still matches the default branch.
+  A private checkpoint can supply the patch after fresh isolated validation.
   Use a separate repo-scoped App token for Contents and Pull requests write
   access. Create only a deterministic repair branch and a reviewable pull
   request. Workflow writes, base-branch changes, merges, deployments and
