@@ -260,6 +260,32 @@ verified publication. Exit 1 indicates an unverified repair. Exit 2 indicates
 an intake, configuration or publication blocker. The agent never merges,
 approves or deploys a repair.
 
+## Detect and queue GitHub failures
+
+`watch-github` polls the latest page of failed pushes for one approved
+workflow using the read-only App token. Supply the numeric workflow ID and
+the reviewed digest. Use a state file in an existing owner-only directory
+outside Git.
+
+    rtk uv run self-healing-ci watch-github OWNER/REPO WORKFLOW_ID \
+        --workflow-sha256 REVIEWED_WORKFLOW_SHA256 \
+        --state-file /private/directory/failures.sqlite --scans 6
+
+Each scan commits new findings before emitting them. The queue deduplicates
+by repository ID, run ID and attempt. It also reports up to 100 pending
+entries from the saved queue so an interrupted scan can be resumed. A scan
+checks up to 20 recent workflow failures. The watcher performs discovery
+and queueing. Select a saved run through `repair-github` and pass its
+`--expected-attempt` and `--expected-run-head` to check the recorded
+attempt and commit during intake.
+
+For an explicitly authorized repair beyond a return expression, give
+`repair-github` one or more `--allow-function src/module.py:function_name`
+flags. This applies the bounded function-body policy to the named existing
+top-level functions across up to three source files. The controller still
+reproduces the failure and checks the candidate in OrbStack before reporting
+a verified result. Publication uses the single-expression policy.
+
 ## M02 evidence and limits
 
 Historical Gemma evidence records two complementary results from the earlier

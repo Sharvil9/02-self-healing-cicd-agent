@@ -32,6 +32,7 @@ _RUN = rf"{_REPO}/actions/runs/{_ID}"
 _READ = re.compile(
     rf"(?:{_REPO}|{_RUN}|{_RUN}(?:/attempts/{_ID})?/jobs"
     rf"(?:\?per_page=(?:[1-9][0-9]?|100))?"
+    rf"|{_REPO}/actions/workflows/{_ID}/runs\?event=push&status=failure&per_page=20"
     rf"|{_REPO}/git/(?:commits|trees|blobs)/[0-9a-f]{{40}}"
     rf"|{_REPO}/git/trees/[0-9a-f]{{40}}\?recursive=1)"
 )

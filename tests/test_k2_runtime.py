@@ -30,14 +30,18 @@ def installed(tmp_path, monkeypatch):
     return server, artifact, version, launch, process
 
 
-def test_lazily_starts_pinned_offline_runtime_escalates_and_reaps(installed, monkeypatch):
+@pytest.mark.parametrize("function_body", [False, True])
+def test_lazily_starts_pinned_offline_runtime_escalates_and_reaps(
+    installed, monkeypatch, function_body,
+):
     server, artifact, _, launch, process = installed
     backend = Mock()
     adapter = Mock(return_value=backend)
     monkeypatch.setattr(runtime, "LlamaCppBackend", adapter)
     failure = FailureEvidence("run", "repo", "head", 1, "pytest", "1 failed")
     with ExitStack() as resources:
-        session = runtime.K2RepairSession(resources, server, artifact)
+        options = {"function_body": True} if function_body else {}
+        session = runtime.K2RepairSession(resources, server, artifact, **options)
         launch.assert_not_called()
         session.repair(failure, {"src/app.py": "return 1"})
         session.repair(failure, {"src/app.py": "return 1"}, feedback="Isolated assertion failed")
@@ -49,6 +53,7 @@ def test_lazily_starts_pinned_offline_runtime_escalates_and_reaps(installed, mon
         assert launch.call_args.kwargs["env"] == {}
         assert [c.kwargs["reasoning_effort"] for c in adapter.call_args_list] == ["low", "medium"]
         assert [c.kwargs["timeout_seconds"] for c in adapter.call_args_list] == [240, 360]
+        assert [c.kwargs["body_edits"] for c in adapter.call_args_list] == [function_body] * 2
         assert session.key not in repr(session.metadata)
     process.terminate.assert_called_once()
     process.wait.assert_called_once_with(timeout=5)

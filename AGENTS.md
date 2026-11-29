@@ -92,6 +92,10 @@ and terminal outcome. Candidate execution stays in the container.
   access. Create only a deterministic repair branch and a reviewable pull
   request. Workflow writes, base-branch changes, merges, deployments and
   approvals are prohibited.
+- M05 discovery uses read-only App access and a private, profile-bound
+  queue. Discovered runs require the ordinary authenticated intake checks.
+  Expanded CI repair requires explicit existing function authorizations
+  and is confined to the read-only repair command.
 
 ## Evidence vocabulary
 

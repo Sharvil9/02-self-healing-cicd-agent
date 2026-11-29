@@ -370,3 +370,85 @@ def test_saved_candidate_requires_github_mode_without_alternatives(repo, saved_c
             repo, SimulatedModel(), ci_failure=CI_FAILURE, expected_failed_count=1,
             saved_candidate=saved_candidate,
         )
+
+
+def test_authorized_body_repairs_allow_two_files_and_keep_execution_feedback(repo):
+    other = repo / "src/other.py"
+    other.write_text("def compute(amount):\n    return amount + 1\n")
+    original = read_snapshot(repo)
+    paths = ("src/app.py", "src/other.py")
+    functions = {"src/app.py": frozenset({"value"}), "src/other.py": frozenset({"compute"})}
+
+    class BodyModel(SimulatedModel):
+        def repair(self, evidence, sources, feedback=""):
+            assert 'Operator-authorized function bodies: {"src/app.py": ["value"], ' in (
+                evidence.log_excerpt
+            )
+            response = super().repair(evidence, sources, feedback)
+            amount = len(self.feedback)
+            replacements = (
+                f"def value():\n    result = {amount + 1}\n    return result\n",
+                "def compute(amount):\n    if amount > 0:\n        return amount\n    return 0\n",
+            )
+            patch = "".join(
+                line
+                for path, replacement in zip(paths, replacements, strict=True)
+                for line in unified_diff(
+                    sources[path].splitlines(True), replacement.splitlines(True),
+                    fromfile=f"a/{path}", tofile=f"b/{path}",
+                )
+            )
+            return replace(response, candidate=replace(
+                response.candidate, patch=patch, changed_paths=paths,
+            ))
+
+    model = BodyModel()
+    report = repair_repository(
+        repo, model, validator_factory=validator_sequence([
+            CI_RED, CI_RED, replace(PASS, stdout="1 passed in 0.01s"),
+        ]),
+        budget=RepairBudget(2, 2, 8), ci_failure=CI_FAILURE, expected_failed_count=1,
+        authorized_functions=functions,
+    )
+    assert report["outcome"] == "verified"
+    assert report["counters"] == {"attempts": 2, "model_calls": 2, "tool_calls": 6}
+    assert report["attempts"][0]["validation"]["exit_code"] == 1
+    assert report["attempts"][1]["validation"]["exit_code"] == 0
+    assert report["attempts"][0]["candidate_sha256"] != report["attempts"][1]["candidate_sha256"]
+    assert model.feedback[0] == ""
+    assert "Actual isolated verification:\nIsolated pytest reported 1 failed test(s)." in (
+        model.feedback[1]
+    )
+    assert "test_app.py::test_value" not in model.feedback[1]
+    assert "one exact edit per file" in model.feedback[1]
+    assert read_snapshot(repo) == original
+
+
+def test_authorized_body_repair_rejects_other_source_before_validation(repo):
+    (repo / "src/authorized.py").write_text("def allowed():\n    return 3\n")
+    report = repair_repository(
+        repo, SimulatedModel(), budget=RepairBudget(1, 1, 8),
+        validator_factory=validator_sequence([CI_RED]),
+        ci_failure=CI_FAILURE, expected_failed_count=1,
+        authorized_functions={"src/authorized.py": frozenset({"allowed"})},
+    )
+    assert report["outcome"] == "exhausted"
+    assert report["counters"] == {"attempts": 0, "model_calls": 1, "tool_calls": 3}
+    assert "no authorized pilot function bodies" in report["rejected_proposals"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    "functions",
+    [
+        {"src/app.py": frozenset({"missing"})},
+        {"src/test_app.py": frozenset({"value"})},
+        {"tests/test_app.py": frozenset({"value"})},
+        {".github/workflows/ci.yml": frozenset({"value"})},
+    ],
+)
+def test_authorized_body_repair_requires_existing_eligible_source_before_execution(repo, functions):
+    with pytest.raises(ValueError):
+        repair_repository(
+            repo, SimulatedModel(), validator_factory=validator_sequence([]),
+            ci_failure=CI_FAILURE, expected_failed_count=1, authorized_functions=functions,
+        )

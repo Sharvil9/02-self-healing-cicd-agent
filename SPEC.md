@@ -268,3 +268,20 @@ that ref before submission and verifies the returned head and base SHAs.
 A concurrent change can leave a branch or pull request requiring review.
 The report records the known partial state. The publisher has no path to
 rewrite refs, change the default branch, merge, approve or deploy.
+
+### M05 detection and authorized repair
+
+`watch-github` inspects one bounded page per poll for an approved numeric
+workflow in the configured repository. It admits same-repository failed
+push candidates to a private SQLite queue. The transaction binds the queue
+to the reviewed repository and workflow profile and deduplicates by
+repository ID, run ID and attempt. A restart reads committed pending
+entries. Conflicting head provenance aborts the transaction.
+
+Discovery grants no execution authority. `repair-github` can bind a queued
+selection to its attempt and head. It fetches and verifies the immutable
+workflow and snapshot before any inference. With explicit function
+authorizations, it can use the existing bounded function-body policy on up
+to three source files. Baseline reproduction, real execution feedback,
+bounded K2 escalation and complete candidate test counts still apply.
+Expanded repairs run in disposable workspaces and produce local evidence.

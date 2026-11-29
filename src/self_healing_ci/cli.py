@@ -36,6 +36,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     github = subparsers.add_parser(
         "repair-github", help="attempt an isolated K2 repair for an authorized failed GitHub run"
     )
+    github.add_argument(
+        "--allow-function", action="append", default=[], metavar="PATH:NAME",
+        help="authorize edits in an existing top-level Python function body",
+    )
+    github.add_argument("--expected-attempt", type=int, help="approved queued run attempt")
+    github.add_argument("--expected-run-head", help="approved queued run commit SHA")
     publish = subparsers.add_parser(
         "publish-github", help="verify a repair and publish an authorized pull request"
     )
@@ -61,6 +67,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--context-tokens", type=int, choices=K2_CONTEXTS, default=K2_CONTEXT)
         command.add_argument("--output", type=Path, required=True, help="new metadata-only report")
 
+    watch = subparsers.add_parser(
+        "watch-github", help="queue failed pushes for an approved workflow without remote writes",
+    )
+    watch.add_argument("repository", help="approved repository in OWNER/REPO form")
+    watch.add_argument("workflow_id", type=int, help="approved numeric GitHub workflow ID")
+    watch.add_argument("--workflow-path", default=".github/workflows/ci.yml")
+    watch.add_argument("--workflow-sha256", required=True, help="SHA-256 of the reviewed workflow")
+    watch.add_argument("--state-file", type=Path, required=True, help="private SQLite queue file")
+    watch.add_argument("--scans", type=int, default=1)
+    watch.add_argument("--poll-seconds", type=int, default=10)
+
     args = parser.parse_args(argv)
     if args.command in {"repair-github", "publish-github"}:
         from .github_intake import repair_github
@@ -73,6 +90,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             expected_head=getattr(args, "expected_head", None),
             save_candidate=getattr(args, "save_candidate", None),
             resume_candidate=getattr(args, "resume_candidate", None),
+            allow_functions=getattr(args, "allow_function", ()),
+            expected_attempt=getattr(args, "expected_attempt", None),
+            expected_run_head=getattr(args, "expected_run_head", None),
+        )
+    if args.command == "watch-github":
+        from .github_watch import watch_github
+
+        return watch_github(
+            args.repository, args.workflow_id, workflow_path=args.workflow_path,
+            workflow_sha256=args.workflow_sha256, state=args.state_file,
+            scans=args.scans, poll_seconds=args.poll_seconds,
         )
     if args.command == "freeze-evaluation":
         from .evaluation import freeze_inputs

@@ -50,10 +50,16 @@ def test_authorization_and_output_are_checked_before_network(monkeypatch, tmp_pa
         "--expected-head", "main", "--output", str(invalid_head),
     ]) == 2
     assert json.loads(invalid_head.read_text())["publication"]["status"] == "blocked"
+    invalid_scope = tmp_path / "invalid-scope.json"
+    assert main([
+        "repair-github", "example/sample", "101", "--workflow-sha256", "a" * 64,
+        "--allow-function", "tests/test_app.py:answer", "--output", str(invalid_scope),
+    ]) == 2
+    assert json.loads(invalid_scope.read_text())["stage"] == "github_intake"
     authorize.assert_not_called()
 
 
-@pytest.mark.parametrize("publication", [None, "published", "blocked"])
+@pytest.mark.parametrize("publication", [None, "published", "blocked", "body"])
 def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
     monkeypatch, tmp_path, capsys, publication
 ):
@@ -66,7 +72,7 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
 
     evidence = FailureEvidence("run-101", "example/sample", "a" * 40, 101, "pytest", "count: 1")
     metadata = dict.fromkeys(github_intake._PROVENANCE_FIELDS, 0)
-    metadata.update(repository="example/sample", run_id=101, pytest_failed_count=1)
+    metadata.update(repository="example/sample", run_id=101, run_attempt=1, pytest_failed_count=1)
     metadata["extra"] = "sensitive canary"
     source = {"src/app.py": b"def answer():\n    return 1\n"}
     failure = GitHubFailure(evidence, source, metadata)
@@ -89,6 +95,9 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
         assert model.model == K2_MODEL and model.process is None
         assert kwargs["ci_failure"] == evidence and kwargs["expected_failed_count"] == 1
         assert kwargs["image"] == github_intake.VALIDATOR_IMAGE
+        assert model.function_body is (publication == "body")
+        if publication == "body":
+            assert kwargs["authorized_functions"] == {"src/app.py": frozenset({"answer"})}
         return {
             "outcome": "verified", "original_preserved": True, "ci_reproduced": True,
             "ci_baseline_failed_count": 1, "counters": {"attempts": 1}, "duration_seconds": 0.2,
@@ -126,6 +135,22 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
         assert invoke(output) == 0
         publisher.assert_not_called()
         writer_auth.assert_not_called()
+    elif publication == "body":
+        assert main([
+            "repair-github", "example/sample", "101", "--workflow-sha256", "a" * 64,
+            "--allow-function", "src/app.py:answer", "--expected-attempt", "1",
+            "--expected-run-head", evidence.commit_sha, "--output", str(output),
+        ]) == 0
+        failed_output = tmp_path / "wrong-attempt.json"
+        assert main([
+            "repair-github", "example/sample", "101", "--workflow-sha256", "a" * 64,
+            "--allow-function", "src/app.py:answer", "--expected-attempt", "2",
+            "--expected-run-head", evidence.commit_sha, "--output", str(failed_output),
+        ]) == 2
+        assert len(snapshots) == 1
+        assert json.loads(failed_output.read_text())["stage"] == "github_intake"
+        publisher.assert_not_called()
+        writer_auth.assert_not_called()
     else:
         assert main([
             "publish-github", "example/sample", "101", "--workflow-sha256", "a" * 64,
@@ -136,13 +161,18 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
     assert "sensitive canary" not in output.read_text() + capsys.readouterr().out
     result = json.loads(output.read_text())
     assert result["github"]["run_id"] == 101 and result["outcome"] == "verified"
-    if publication is not None:
+    if publication in {"published", "blocked"}:
         assert result["publication"]["status"] == publication
+    if publication == "body":
+        assert result["scope"] == "authorized_function_bodies"
     assert result["baseline"]["cleanup_confirmed"]
     assert result["failure_stage"] is None
     assert result["ci_reproduced"] is True and result["model"] == K2_MODEL
     assert result["attempts"][0]["validation"]["pytest_passed_count"] == 1
     assert result["attempts"][0]["changed_file_count"] == 1
     assert output.stat().st_mode & 0o777 == 0o600
-    authorize.assert_called_once_with(17)
-    load.assert_called_once_with("example/sample", 101)
+    if publication == "body":
+        assert authorize.call_count == load.call_count == 2
+    else:
+        authorize.assert_called_once_with(17)
+        load.assert_called_once_with("example/sample", 101)

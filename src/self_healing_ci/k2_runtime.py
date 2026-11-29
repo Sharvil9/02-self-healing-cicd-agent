@@ -55,6 +55,8 @@ class K2RepairSession:
 
     def __init__(
         self, resources: ExitStack, server: Path, artifact: Path, context: int = K2_CONTEXT,
+        *,
+        function_body: bool = False,
     ) -> None:
         if type(context) is not int or context not in K2_CONTEXTS:
             raise ValueError("M03 requires a previously verified K2 context")
@@ -62,6 +64,7 @@ class K2RepairSession:
         self.server = server
         self.artifact = artifact
         self.context = context
+        self.function_body = function_body
         self.process: subprocess.Popen | None = None
         self.monitor: threading.Thread | None = None
         self.metadata: dict = {"context_tokens": context, "requests": []}
@@ -172,6 +175,7 @@ class K2RepairSession:
         response = LlamaCppBackend(
             port=self.port, api_key=self.key, model=self.model, reasoning_effort=effort,
             max_tokens=tokens, timeout_seconds=seconds, seed=208,
+            body_edits=self.function_body,
         ).repair(evidence, sources, feedback)
         if self.stop.is_set() or self.process.poll() is not None:
             raise LlamaInfrastructureError(self.interruption or "M03 local K2 exited")

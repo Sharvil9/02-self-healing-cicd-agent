@@ -299,6 +299,22 @@ The focused checkpoint and publisher verification passed 57 tests.
 
 ## Milestone 05: reliability, security, and evaluation
 
+The first M05 increment adds bounded read-only workflow polling and a
+profile-bound SQLite queue. The live demo scan detected one failed push.
+A second scan recovered the queued run and inserted zero duplicates.
+Targeted tests verified transaction rollback, concurrent deduplication
+and recovery after interruption.
+
+The read-only repair command can check a queued attempt and head and opt
+into named top-level function bodies in up to three existing source files.
+The controller preserves the ordinary execution-feedback path. A controlled
+two-file patch passed in OrbStack after a reproduced red baseline. That
+check used a fixed candidate. Live K2 results remain those recorded in M03
+and M04. Publication remains single-expression.
+
+The targeted discovery, queue, intake, publisher, runtime and patch tests
+passed 349 checks. Ruff and Git diff checks passed.
+
 Broaden the frozen evaluation set before expanding repair policy. Test injection resistance, unsafe patches, dependency provisioning, resource exhaustion, duplicate deliveries, forks, and evidence integrity.
 
 Keep the historical blocked rounding case and the successful M03

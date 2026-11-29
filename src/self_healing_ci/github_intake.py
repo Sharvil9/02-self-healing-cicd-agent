@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import keyword
 import os
 import tempfile
+from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
 from .ci_logs import pytest_pass_count
-from .github_gateway import GitHubActionsGateway, GitHubProfile, _sha
+from .github_gateway import GitHubActionsGateway, GitHubProfile, _positive_id, _sha
 from .github_http import GitHubError, GitHubHTTP
 from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2_CONTEXT, K2RepairSession
 from .llama_model import K2_MODEL
+from .patches import PatchRejected, _validate_source_path
+from .policy import PatchSafetyPolicy
 from .ports import GitHubGateway
 from .repair import repair_repository
 from .state import RepairBudget
@@ -102,10 +106,27 @@ def _profile_from_environment(
     return GitHubProfile(name, int(numeric_id), workflow_path, workflow_sha256, job_name, step_name)
 
 
+def _authorized_functions(values: Sequence[str]) -> dict[str, frozenset[str]]:
+    paths: dict[str, set[str]] = {}
+    for value in values:
+        path, _, name = value.partition(":")
+        if len(path) > 220 or not name.isidentifier() or keyword.iskeyword(name):
+            raise GitHubError("function scope requires a source path and top-level Python name")
+        try:
+            _validate_source_path(path)
+        except PatchRejected:
+            raise GitHubError("function scope requires an eligible Python source path") from None
+        paths.setdefault(path, set()).add(name)
+    if len(paths) > PatchSafetyPolicy().max_changed_files:
+        raise GitHubError("function scope exceeds the maximum number of source files")
+    return {path: frozenset(names) for path, names in paths.items()}
+
+
 def _run(
     repository: str, run_id: int, profile: GitHubProfile, result: dict,
     server: Path, artifact: Path, context: int, expected_head: str | None,
     save_candidate: Path | None, resume_candidate: Path | None,
+    functions: dict[str, frozenset[str]], queued_identity: tuple[int, str] | None,
 ) -> None:
     # Validate operator authorization before the controller contacts GitHub or starts K2.
     if repository != profile.repository or not 0 < run_id < 2**63:
@@ -121,6 +142,10 @@ def _run(
     result["github"] = {key: failure.metadata[key] for key in _PROVENANCE_FIELDS}
     if expected_head is not None and failure.evidence.commit_sha != expected_head:
         raise GitHubError("failed commit does not match the approved publication head")
+    if queued_identity is not None and queued_identity != (
+        failure.metadata["run_attempt"], failure.evidence.commit_sha,
+    ):
+        raise GitHubError("failed run head or attempt differs from the approved queued selection")
     provenance = {key: failure.metadata[key] for key in _CHECKPOINT_FIELDS}
     saved = None
     if resume_candidate is not None:
@@ -131,7 +156,9 @@ def _run(
     with ExitStack() as resources:
         model = None
         if saved is None:
-            model = K2RepairSession(resources, server, artifact, context)
+            model = K2RepairSession(
+                resources, server, artifact, context, function_body=bool(functions),
+            )
             runtime = result["model_runtime"] = model.metadata
         temporary = resources.enter_context(
             tempfile.TemporaryDirectory(prefix="self-healing-ci-github-")
@@ -146,6 +173,9 @@ def _run(
         }
         if saved is not None:
             options["saved_candidate"] = saved.candidate
+        elif functions:
+            options["authorized_functions"] = functions
+            result["scope"] = "authorized_function_bodies"
         repair = repair_repository(snapshot, model, **options)
     result.update(_repair_summary(repair))
     if expected_head is not None and result["outcome"] == "verified":
@@ -185,9 +215,12 @@ def repair_github(
     expected_head: str | None = None,
     save_candidate: Path | None = None,
     resume_candidate: Path | None = None,
+    allow_functions: Sequence[str] = (),
+    expected_attempt: int | None = None,
+    expected_run_head: str | None = None,
 ) -> int:
     """Repair one CI failure and publish only on explicit commit-bound opt-in."""
-    milestone = "M03" if expected_head is None else "M04"
+    milestone = "M04" if expected_head is not None else "M05" if allow_functions else "M03"
     try:
         fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
@@ -203,14 +236,22 @@ def repair_github(
             profile = _profile_from_environment(workflow_path, workflow_sha256, job_name, step_name)
             if expected_head is not None:
                 _sha(expected_head)
+                if allow_functions or expected_attempt is not None or expected_run_head is not None:
+                    raise GitHubError("publication uses the existing single-expression profile")
             if (
                 ((save_candidate or resume_candidate) and expected_head is None)
                 or (save_candidate is not None and resume_candidate is not None)
             ):
                 raise GitHubError("a single candidate checkpoint requires explicit publication")
+            queued_identity = None
+            if expected_attempt is not None or expected_run_head is not None:
+                if not _positive_id(expected_attempt):
+                    raise GitHubError("queued run selection requires a positive run attempt")
+                queued_identity = (expected_attempt, _sha(expected_run_head))
             _run(
                 repository, run_id, profile, result, server, artifact, context, expected_head,
-                save_candidate, resume_candidate,
+                save_candidate, resume_candidate, _authorized_functions(allow_functions),
+                queued_identity,
             )
         except GitHubError as error:
             # Transport and gateway exceptions are fixed diagnostics without response content.

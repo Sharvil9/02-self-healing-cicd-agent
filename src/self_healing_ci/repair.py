@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import keyword
 import tempfile
 import time
 from collections.abc import Mapping
@@ -15,7 +16,14 @@ from .contracts import FailureEvidence, PatchCandidate
 from .isolation import SandboxSpec, ValidationRequest
 from .llama_model import LlamaMalformedResponse
 from .model import ModelError
-from .patches import PatchRejected, apply_pilot_candidate, apply_repair_candidate
+from .patches import (
+    PatchRejected,
+    _pilot_regions,
+    _validate_source_path,
+    apply_pilot_candidate,
+    apply_repair_candidate,
+)
+from .policy import PatchSafetyPolicy
 from .repository_context import RepositoryContext
 from .sandbox import DockerValidator
 from .state import RepairBudget, RepairBudgetExceeded, RepairRun, RepairState
@@ -53,6 +61,31 @@ class PilotRepair:
     functions: Mapping[str, frozenset[str]]
 
 
+def _validate_authorized_functions(
+    original: Mapping[str, bytes], functions: Mapping[str, frozenset[str]],
+) -> None:
+    if not 1 <= len(functions) <= PatchSafetyPolicy().max_changed_files:
+        raise ValueError("function-body repair requires one to three authorized source files")
+    for path, names in functions.items():
+        _validate_source_path(path)
+        if (
+            path not in original
+            or not isinstance(names, frozenset)
+            or not names
+            or any(
+                not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name)
+                for name in names
+            )
+        ):
+            raise ValueError("function-body repair requires names in existing source files")
+        try:
+            _, bodies = _pilot_regions(original[path].decode("utf-8"), names)
+        except (SyntaxError, UnicodeError, PatchRejected):
+            raise ValueError("cannot authorize unsupported Python function bodies") from None
+        if bodies.keys() != names:
+            raise ValueError("authorized function must be an existing top-level function")
+
+
 def repair_repository(
     repository: Path,
     model,
@@ -66,6 +99,7 @@ def repair_repository(
     expected_failed_count: int | None = None,
     pilot: PilotRepair | None = None,
     saved_candidate: PatchCandidate | None = None,
+    authorized_functions: Mapping[str, frozenset[str]] | None = None,
 ) -> dict:
     """Return evidence; never write to the original repository or retry transport failures."""
     replaying = saved_candidate is not None
@@ -73,6 +107,10 @@ def repair_repository(
         ci_failure is None or model is not None or pilot is not None or oracle is not None
     ):
         raise ValueError("saved candidate requires GitHub validation without a model or oracle")
+    if authorized_functions is not None and (
+        ci_failure is None or model is None or replaying or pilot is not None or oracle is not None
+    ):
+        raise ValueError("function-body scope requires fresh GitHub repair without an oracle")
     if ci_failure is not None and (
         ci_failure.workflow_run_id is None
         or type(expected_failed_count) is not int
@@ -95,6 +133,9 @@ def repair_repository(
     if replaying:
         report["candidate_source"] = "checkpoint"
     original = read_snapshot(repository)
+    if authorized_functions is not None:
+        _validate_authorized_functions(original, authorized_functions)
+    body_functions = pilot.functions if pilot else authorized_functions
     report["original_sha256"] = hashes(original)
     snapshot_digest = hashlib.sha256(
         json.dumps(report["original_sha256"], sort_keys=True).encode()
@@ -185,7 +226,7 @@ def repair_repository(
                 }
                 report["repository_context_paths"] = list(sources)
                 report["invalid_responses"] = []
-            retry_guidance = PILOT_RETRY_GUIDANCE if pilot and pilot.functions else RETRY_GUIDANCE
+            retry_guidance = PILOT_RETRY_GUIDANCE if body_functions else RETRY_GUIDANCE
             seen_patches: set[str] = set()
             if ci_failure:
                 evidence = replace(
@@ -193,6 +234,16 @@ def repair_repository(
                     log_excerpt=ci_failure.log_excerpt
                     + f"\nIsolated pytest reported {expected_failed_count} failed test(s).",
                 )
+                if authorized_functions is not None:
+                    scope = {path: sorted(names) for path, names in authorized_functions.items()}
+                    evidence = replace(
+                        evidence,
+                        log_excerpt=(
+                            evidence.log_excerpt
+                            + "\nOperator-authorized function bodies: "
+                            + json.dumps(scope, sort_keys=True)
+                        ),
+                    )
             else:
                 evidence = FailureEvidence(
                     "local-evaluation",
@@ -248,8 +299,8 @@ def repair_repository(
                 workspace = root / f"attempt-{run.model_calls_used}"
                 write_snapshot(original, workspace)
                 try:
-                    if pilot and pilot.functions:
-                        apply_pilot_candidate(workspace, candidate, pilot.functions)
+                    if body_functions:
+                        apply_pilot_candidate(workspace, candidate, body_functions)
                     else:
                         apply_repair_candidate(workspace, candidate)
                 except PatchRejected as error:
