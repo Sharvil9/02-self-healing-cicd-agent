@@ -108,9 +108,10 @@ def repair_repository(
     ):
         raise ValueError("saved candidate requires GitHub validation without a model or oracle")
     if authorized_functions is not None and (
-        ci_failure is None or model is None or replaying or pilot is not None or oracle is not None
+        ci_failure is None or (model is None and not replaying)
+        or pilot is not None or oracle is not None
     ):
-        raise ValueError("function-body scope requires fresh GitHub repair without an oracle")
+        raise ValueError("function-body scope requires GitHub verification without an oracle")
     if ci_failure is not None and (
         ci_failure.workflow_run_id is None
         or type(expected_failed_count) is not int

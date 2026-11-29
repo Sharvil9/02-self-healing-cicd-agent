@@ -37,6 +37,23 @@ EDIT = PatchCandidate(
     ("src/sample.py",), "private explanation canary", K2_MODEL,
 )
 CANDIDATE_SHA = "0" * 64
+SECOND_PATH = "src/z.py"
+BODY_EDIT = replace(
+    EDIT,
+    patch=(
+        EDIT.patch
+        + "--- a/src/z.py\n"
+        "+++ b/src/z.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        " def value():\n"
+        "-    return 1\n"
+        "+    result = 2\n"
+        "+    return result\n"
+    ),
+    changed_paths=(*EDIT.changed_paths, SECOND_PATH),
+)
+BODY_SCOPE = {EDIT.changed_paths[0]: frozenset({"message"}), SECOND_PATH: frozenset({"value"})}
+BODY_DIGESTS = {EDIT.changed_paths[0]: CANDIDATE_SHA, SECOND_PATH: "1" * 64}
 
 
 @pytest.fixture
@@ -150,3 +167,39 @@ def test_duplicate_fields_and_protected_source_are_rejected(path):
             path.with_name("invalid.json"), PROVENANCE,
             replace(EDIT, changed_paths=("tests/sample.py",)), CANDIDATE_SHA, VALIDATION,
         )
+
+
+def test_body_checkpoint_binds_exact_scope_and_digests_for_all_files(path):
+    save_checkpoint(
+        path, PROVENANCE, BODY_EDIT, BODY_DIGESTS, VALIDATION, authorized_functions=BODY_SCOPE,
+    )
+    data = json.loads(path.read_bytes())
+    assert data["schema"] == 2
+    assert data["candidate_sha256"] == BODY_DIGESTS
+    assert data["paths"] == list(BODY_EDIT.changed_paths)
+    saved = load_checkpoint(path, PROVENANCE, authorized_functions=BODY_SCOPE)
+    assert saved.candidate.patch.encode() == BODY_EDIT.patch.encode()
+    assert saved.content_digests == BODY_DIGESTS
+    assert saved.authorized_functions == BODY_SCOPE
+
+    with pytest.raises(GitHubError, match="unsupported schema"):
+        load_checkpoint(path, PROVENANCE)
+    with pytest.raises(GitHubError, match="authorized function scope"):
+        load_checkpoint(
+            path, PROVENANCE,
+            authorized_functions={**BODY_SCOPE, SECOND_PATH: frozenset({"another"})},
+        )
+
+    del data["candidate_sha256"][SECOND_PATH]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(GitHubError, match="digest for each changed source file"):
+        load_checkpoint(path, PROVENANCE, authorized_functions=BODY_SCOPE)
+
+
+def test_body_checkpoint_rejects_changed_paths_outside_scope(path):
+    with pytest.raises(GitHubError, match="canonical source diff in scope"):
+        save_checkpoint(
+            path, PROVENANCE, BODY_EDIT, BODY_DIGESTS, VALIDATION,
+            authorized_functions={EDIT.changed_paths[0]: BODY_SCOPE[EDIT.changed_paths[0]]},
+        )
+    assert not path.exists()

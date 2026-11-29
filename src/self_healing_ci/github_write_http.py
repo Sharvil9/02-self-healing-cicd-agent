@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Mapping
 from urllib.parse import urlencode
 
 from .github_gateway import _BRANCH, _REPOSITORY, _matches, _object, _positive_id, _same_id, _sha
 from .github_http import API_ORIGIN, GitHubError, GitHubHTTP, _decode_json, _expect, _json_object
 from .patches import MAX_FILE_BYTES, PatchRejected, _validate_source_path
+from .policy import PatchSafetyPolicy
 
 _WRITE_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 _REPAIR_BRANCH = re.compile(r"codex/repair-([1-9][0-9]{0,18})-[0-9a-f]{12}")
@@ -31,6 +33,12 @@ def _check_branch(branch: str) -> None:
         )
     ):
         raise GitHubError("invalid GitHub publication branch name")
+
+
+def _check_base_branch(branch: str) -> None:
+    _check_branch(branch)
+    if branch.casefold().startswith("codex/repair-"):
+        raise GitHubError("repair branches cannot serve as publication bases")
 
 
 def _ref_sha(result: dict, branch: str) -> str:
@@ -56,6 +64,25 @@ def _check_text(text: str, limit: int, *, multiline: bool = False) -> None:
         raise GitHubError("GitHub publication text must be valid UTF-8") from None
     if size > limit:
         raise GitHubError("invalid or oversized GitHub publication text")
+
+
+def _tree_entry(path: str, content: bytes) -> dict[str, str]:
+    if not isinstance(path, str) or len(path) > 220:
+        raise GitHubError("publication requires an authorized Python source path")
+    try:
+        _validate_source_path(path)
+    except PatchRejected:
+        raise GitHubError("publication requires an authorized Python source path") from None
+    if (
+        type(content) is not bytes or not 0 < len(content) <= MAX_FILE_BYTES
+        or b"\0" in content or b"\r" in content or not content.endswith(b"\n")
+    ):
+        raise GitHubError("publication requires bounded LF Python source bytes")
+    try:
+        source = content.decode("utf-8")
+    except UnicodeDecodeError:
+        raise GitHubError("publication requires UTF-8 Python source bytes") from None
+    return {"path": path, "mode": "100644", "type": "blob", "content": source}
 
 
 class GitHubWriteHTTP:
@@ -114,25 +141,17 @@ class GitHubWriteHTTP:
             raise GitHubError("GitHub tree does not match the requested SHA")
         return result
 
-    def create_tree(self, base_tree: str, path: str, content: bytes) -> str:
-        if not isinstance(path, str) or len(path) > 220:
-            raise GitHubError("publication requires an authorized Python source path")
-        try:
-            _validate_source_path(path)
-        except PatchRejected:
-            raise GitHubError("publication requires an authorized Python source path") from None
+    def create_tree(self, base_tree: str, files: Mapping[str, bytes]) -> str:
         if (
-            type(content) is not bytes or not 0 < len(content) <= MAX_FILE_BYTES
-            or b"\0" in content or b"\r" in content or not content.endswith(b"\n")
+            not isinstance(files, Mapping)
+            or not 1 <= len(files) <= PatchSafetyPolicy().max_changed_files
         ):
-            raise GitHubError("publication requires bounded LF Python source bytes")
-        try:
-            source = content.decode("utf-8")
-        except UnicodeDecodeError:
-            raise GitHubError("publication requires UTF-8 Python source bytes") from None
+            raise GitHubError("publication requires a bounded set of Python source files")
+        entries = [_tree_entry(path, content) for path, content in files.items()]
+        entries.sort(key=lambda entry: entry["path"])
         result = self._post("/git/trees", {
             "base_tree": _sha(base_tree),
-            "tree": [{"path": path, "mode": "100644", "type": "blob", "content": source}],
+            "tree": entries,
         })
         return _sha(result.get("sha"))
 
@@ -161,11 +180,9 @@ class GitHubWriteHTTP:
 
     def create_pull(self, branch: str, base: str, title: str, body: str) -> dict:
         _check_repair_branch(branch)
-        _check_branch(base)
+        _check_base_branch(base)
         _check_text(title, 200)
         _check_text(body, 8_192, multiline=True)
-        if base == branch:
-            raise GitHubError("repair branch and pull request base must be distinct")
         return self._post("/pulls", {
             "head": branch, "base": base, "title": title, "body": body,
         })

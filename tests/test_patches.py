@@ -13,6 +13,7 @@ from self_healing_ci.patches import (
     MAX_FILE_BYTES,
     PatchRejected,
     apply_candidate,
+    apply_pilot_candidate,
     apply_repair_candidate,
     candidate_paths,
 )
@@ -52,6 +53,18 @@ def _contents(root: Path) -> dict[str, bytes]:
         for path in root.rglob("*")
         if path.is_file()
     }
+
+
+@pytest.mark.parametrize(("comparison", "identity"), [("==", "is"), ("!=", "is not")])
+def test_admits_identity_check_in_an_authorized_function_body(snapshot, comparison, identity):
+    old = f"def is_configured(value):\n    return value {comparison} None\n"
+    new = f"def is_configured(value):\n    return value {identity} None\n"
+    (snapshot / "src/app.py").write_text(old)
+    before = _contents(snapshot)
+    apply_pilot_candidate(
+        snapshot, _candidate(_diff(old, new)), {"src/app.py": frozenset({"is_configured"})},
+    )
+    assert _contents(snapshot) == {**before, "src/app.py": new.encode()}
 
 
 def test_exact_patch_changes_only_declared_source(snapshot: Path) -> None:

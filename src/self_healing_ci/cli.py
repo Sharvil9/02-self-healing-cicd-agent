@@ -36,16 +36,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     github = subparsers.add_parser(
         "repair-github", help="attempt an isolated K2 repair for an authorized failed GitHub run"
     )
-    github.add_argument(
-        "--allow-function", action="append", default=[], metavar="PATH:NAME",
-        help="authorize edits in an existing top-level Python function body",
-    )
     github.add_argument("--expected-attempt", type=int, help="approved queued run attempt")
     github.add_argument("--expected-run-head", help="approved queued run commit SHA")
     publish = subparsers.add_parser(
         "publish-github", help="verify a repair and publish an authorized pull request"
     )
     publish.add_argument("--expected-head", required=True, help="approved failed commit SHA")
+    publish.add_argument("--base-branch", help="explicitly approved base branch")
     checkpoint = publish.add_mutually_exclusive_group()
     checkpoint.add_argument(
         "--save-candidate", type=Path, help="new owner-only patch checkpoint outside the checkout"
@@ -78,6 +75,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     watch.add_argument("--scans", type=int, default=1)
     watch.add_argument("--poll-seconds", type=int, default=10)
 
+    auto = subparsers.add_parser(
+        "auto-github", help="discover, verify, and publish repairs for an approved branch",
+    )
+    auto.add_argument("repository", help="approved repository in OWNER/REPO form")
+    auto.add_argument("workflow_id", type=int, help="approved numeric GitHub workflow ID")
+    auto.add_argument("--base-branch", required=True)
+    auto.add_argument("--workflow-path", default=".github/workflows/ci.yml")
+    auto.add_argument("--workflow-sha256", required=True, help="SHA-256 of the reviewed workflow")
+    auto.add_argument("--job-name", default="pytest")
+    auto.add_argument("--step-name", default="Run pytest")
+    auto.add_argument("--state-file", type=Path, required=True, help="private SQLite queue file")
+    auto.add_argument("--scans", type=int, default=1)
+    auto.add_argument("--poll-seconds", type=int, default=10)
+    auto.add_argument("--max-jobs", type=int, default=1)
+    for command in (github, publish, auto):
+        command.add_argument(
+            "--allow-function", action="append", default=[], metavar="PATH:NAME",
+            help="authorize edits in an existing top-level Python function body",
+        )
+
     args = parser.parse_args(argv)
     if args.command in {"repair-github", "publish-github"}:
         from .github_intake import repair_github
@@ -93,6 +110,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_functions=getattr(args, "allow_function", ()),
             expected_attempt=getattr(args, "expected_attempt", None),
             expected_run_head=getattr(args, "expected_run_head", None),
+            base_branch=getattr(args, "base_branch", None),
+        )
+    if args.command == "auto-github":
+        from .github_auto import auto_github
+
+        return auto_github(
+            args.repository, args.workflow_id, workflow_path=args.workflow_path,
+            workflow_sha256=args.workflow_sha256, job_name=args.job_name,
+            step_name=args.step_name, base_branch=args.base_branch,
+            state=args.state_file, scans=args.scans, poll_seconds=args.poll_seconds,
+            max_jobs=args.max_jobs, allow_functions=args.allow_function,
         )
     if args.command == "watch-github":
         from .github_watch import watch_github

@@ -44,9 +44,9 @@ containers. Run it before describing validator controls as verified:
     RUN_SANDBOX_TESTS=1 uv run pytest tests/test_sandbox.py -q
 
 Model evaluations produce evidence separately from unit tests.
-Use the pinned validator in OrbStack for candidate code. The frozen local
-pilot alone permits bounded edits to allowlisted, existing Python function
-bodies. New evidence must identify the artifact, controller, frozen inputs
+Use the pinned validator in OrbStack for candidate code. Bounded edits to
+existing top-level function bodies require explicitly authorized paths and
+names. New evidence must identify the artifact, controller, frozen inputs
 and terminal outcome. Candidate execution stays in the container.
 
 ## Trust and execution boundaries
@@ -93,9 +93,10 @@ and terminal outcome. Candidate execution stays in the container.
   request. Workflow writes, base-branch changes, merges, deployments and
   approvals are prohibited.
 - M05 discovery uses read-only App access and a private, profile-bound
-  queue. Discovered runs require the ordinary authenticated intake checks.
-  Expanded CI repair requires explicit existing function authorizations
-  and is confined to the read-only repair command.
+  queue. The autonomous worker is scoped to one approved branch and workflow.
+  Discovered runs require the ordinary authenticated intake checks.
+  Expanded repair and publication require explicit existing function
+  authorizations and per-file verification. Preserve the approved base ref.
 
 ## Evidence vocabulary
 

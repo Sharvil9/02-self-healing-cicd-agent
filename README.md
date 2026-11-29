@@ -5,8 +5,9 @@ validates them in isolation. M03 demonstrated read-only GitHub Actions intake
 and a genuine K2-Horizon repair on an authorized private repository. M04
 demonstrated App-authenticated publication of a verified repair, passing
 GitHub Actions on the repair branch, and checkpoint replay with zero writes.
-The prior model evaluations remain historical. See the
-[M03 verification record](PLAN.md#milestone-03-github-ci-failure-retrieval).
+M05 demonstrated automatic detection, repair and publication of a genuine
+two-file K2 repair. The resulting pull request passed GitHub Actions.
+[Measured demonstration results](PLAN.md#milestone-06-reproduction-and-final-demonstration)
 
 M02 preserves the M01 contracts, finite state ledger, and fail-closed patch
 policy, then adds real local Ollama inference, deterministic candidate
@@ -44,9 +45,9 @@ host-security boundary.
 
 ## Local setup and checks
 
-    uv sync --all-groups
-    uv run pytest
-    uv run ruff check .
+    uv sync --locked --all-groups
+    uv run --locked pytest
+    uv run --locked ruff check .
     uv build
 
 The expected result is a green root test suite, clean lint output, and a built
@@ -232,7 +233,8 @@ GitHub remains read-only.
 
 `publish-github` uses the same intake and validation flags as `repair-github`
 and also requires `--expected-head` with the approved failed commit SHA. The
-failed push must be from the current default branch at that exact commit.
+base is the default branch unless the operator explicitly supplies an
+approved `--base-branch`. The selected branch must still be at the failed head.
 The command verifies a candidate in the same invocation before requesting a
 separate installation token scoped to the allowed repository with **Contents**
 and **Pull requests** read and write access. The intake token remains scoped
@@ -249,6 +251,8 @@ patch, its digest, pinned workflow provenance and validation metadata.
 `--resume-candidate` with the same path and a new report path re-fetches
 the failed run, reapplies the patch and checks it again in OrbStack with
 zero model calls.
+When publication uses `--allow-function`, replay requires the same explicit
+scope and revalidates all changed files.
 
 Successful publication creates one `codex/repair-…` branch and a pull request
 for human review. The description records the run, failed commit, observed
@@ -284,7 +288,63 @@ For an explicitly authorized repair beyond a return expression, give
 flags. This applies the bounded function-body policy to the named existing
 top-level functions across up to three source files. The controller still
 reproduces the failure and checks the candidate in OrbStack before reporting
-a verified result. Publication uses the single-expression policy.
+a verified result.
+
+## Run the autonomous demo
+
+The verified live environment uses macOS arm64, OrbStack, Python 3.14.7,
+uv 0.13.5, and the local K2-Horizon 7B Q8_0 GGUF. Use llama.cpp build b12823
+and the defaults described under manual intake. The runtime checks the exact
+model digest and the validator uses the pinned image ID. Compare the image
+ID with `VALIDATOR_IMAGE` in the GitHub intake module.
+
+1. Sync the locked dependencies and run the local checks above. Confirm the
+   pinned image with `docker image inspect self-healing-ci-validator:m02 --format '{{.Id}}'`.
+2. Configure the dedicated App and repository allowlist as described under
+   manual intake. Grant Actions read, Contents read and write, and Pull
+   requests read and write on only the approved repository. Metadata read
+   is implicit.
+3. Review the workflow bytes and approve their SHA-256 digest, numeric
+   workflow ID, target branch, and repair scope. Push a representative source
+   defect to a separate approved demo branch using the reviewed workflow.
+4. Run the worker once the push has completed. It discovers the run ID
+   from GitHub. Use an existing mode `0700` directory outside Git.
+
+       uv run --locked self-healing-ci auto-github OWNER/REPO WORKFLOW_ID \
+           --workflow-sha256 REVIEWED_WORKFLOW_SHA256 --base-branch APPROVED_BRANCH \
+           --state-file /private/directory/demo.sqlite \
+           --allow-function src/module_a.py:first_function \
+           --allow-function src/module_b.py:second_function
+
+5. Compare the PR's exact changes and CI against the private report and
+   checkpoint. Run the same worker command with the same state file to check
+   duplicate handling. A verified checkpoint also supports manual replay
+   without model inference.
+
+```mermaid
+flowchart LR
+    A["Approved GitHub Actions failure"] --> B["Read-only discovery and SQLite queue"]
+    B --> C["Immutable intake and isolated baseline"]
+    C --> D["Local K2 and patch policy"]
+    D --> E["OrbStack verification"]
+    E --> F["Private checkpoint"]
+    F --> G["Scoped App publication"]
+    G --> H["Reviewable PR"]
+```
+
+The worker polls up to 20 recent failed pushes per scan. By default it
+processes one job. It rejects agent repair branches, holds an exclusive
+lock for its queue and records terminal outcomes. When a job is interrupted,
+one restart can revalidate a saved candidate and reconcile publication.
+An interrupted job without a checkpoint is blocked to avoid launching
+another model while earlier cleanup is uncertain.
+
+The supported verifier is an approved pytest workflow. Project-owned pytest
+checks can exercise Python lint and configuration behavior within the
+authorized source scope. Standalone Ruff or other linter workflows,
+formatting-only changes, dependency installs and lockfile fixes, package
+build failures, and edits to workflow or configuration files remain
+unsupported. The publisher creates repair branches and PRs for human review.
 
 ## M02 evidence and limits
 
@@ -293,8 +353,8 @@ milestone. The primary DeepSeek acceptance report is recorded in [PLAN.md](PLAN.
 DeepSeek passed both original frozen cases in one run. The adviser approved
 progression to M03 with a documented limitation: the separate rounding probe
 did not reach the failed-candidate-to-model-revision cycle. M03 later
-demonstrated that cycle on the authorized private GitHub demo. M05 will test
-how well the behavior generalizes.
+demonstrated that cycle on the authorized private GitHub demo. M05
+demonstrated a separate two-file repair within the same bounded verifier.
 
 - `evidence/m02-gemma4-12b-run-10-rebuilt-validator/positive.json` — **Verified**:
   genuine local `gemma4:12b` selected `sum(values) + 1` → `sum(values)`.

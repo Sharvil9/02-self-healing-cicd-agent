@@ -59,6 +59,36 @@ def test_authorization_and_output_are_checked_before_network(monkeypatch, tmp_pa
     authorize.assert_not_called()
 
 
+@pytest.mark.parametrize("conflict", ["branch", "head", "workflow"])
+def test_automatic_stale_selection_stops_before_constructing_k2(monkeypatch, tmp_path, conflict):
+    from self_healing_ci import github_write_http
+
+    monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY", "example/sample")
+    monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY_ID", "17")
+    head = "b" * 40
+    evidence = FailureEvidence("run-101", "example/sample", head, 101, "pytest", "1 failed")
+    metadata = dict.fromkeys(github_intake._PROVENANCE_FIELDS, 0)
+    metadata.update(
+        run_attempt=1, head_branch="different" if conflict == "branch" else "approved",
+        workflow_id=18 if conflict == "workflow" else 19,
+    )
+    gateway = Mock()
+    gateway.retrieve_workflow_failure.return_value = GitHubFailure(evidence, {}, metadata)
+    monkeypatch.setattr(github_intake, "GitHubActionsGateway", Mock(return_value=gateway))
+    monkeypatch.setattr(github_intake.GitHubHTTP, "from_environment", Mock())
+    ref = Mock(return_value="c" * 40 if conflict == "head" else head)
+    monkeypatch.setattr(github_write_http.GitHubWriteHTTP, "ref", ref)
+    start = Mock()
+    monkeypatch.setattr(github_intake, "K2RepairSession", start)
+    assert github_intake.repair_github(
+        "example/sample", 101, workflow_path=".github/workflows/ci.yml", workflow_sha256="b" * 64,
+        job_name="pytest", step_name="Run pytest", output=tmp_path / "result.json",
+        expected_head=head, expected_attempt=1, expected_run_head=head,
+        expected_workflow_id=19, base_branch="approved",
+    ) == 2
+    start.assert_not_called()
+
+
 @pytest.mark.parametrize("publication", [None, "published", "blocked", "body"])
 def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
     monkeypatch, tmp_path, capsys, publication
@@ -118,10 +148,12 @@ def test_cli_routes_k2_repair_and_hides_sensitive_evidence(
 
     def publish(
         open_http, profile, received, repair, runtime, expected_head, report, *, checkpoint,
+        authorized_functions, base_branch,
     ):
         assert not snapshots[0].exists()
         assert received is failure and repair["outcome"] == "verified"
         assert checkpoint is None
+        assert authorized_functions is base_branch is None
         assert expected_head == evidence.commit_sha and profile.repository_id == 17
         assert open_http() is writer_auth.return_value
         if publication == "blocked":

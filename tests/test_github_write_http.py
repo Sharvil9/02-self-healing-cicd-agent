@@ -135,7 +135,7 @@ def test_only_typed_mutations_send_bounded_payloads(client):
         response(201, ref_payload(BRANCH, HEAD)), response(201, {"number": 7}),
     ]
     source = "def value():\n    return '修复'\n"
-    assert writer.create_tree(PARENT, "src/project/rule.py", source.encode()) == TREE
+    assert writer.create_tree(PARENT, {"src/project/rule.py": source.encode()}) == TREE
     assert writer.create_commit(TREE, PARENT, "Repair failed pytest check") == HEAD
     writer.create_branch(BRANCH, HEAD)
     assert writer.create_pull(BRANCH, BASE, "Repair check", "Verified locally\n") == {"number": 7}
@@ -167,11 +167,15 @@ def test_only_typed_mutations_send_bounded_payloads(client):
     ("create_branch", ("codex/repair-99-ABCDEFABCDEF", HEAD)),
     ("create_branch", (BRANCH, "main")),
     ("create_commit", (TREE, "main", "Repair check")),
-    ("create_tree", (TREE, ".github/workflows/ci.yml", b"workflow\n")),
-    ("create_tree", (TREE, "src/project/test_rule.py", b"test\n")),
-    ("create_tree", (TREE, "src/project/rule.py", b"invalid source\r\n")),
-    ("create_tree", (TREE, "src/project/rule.py", b"\xff\n")),
+    ("create_tree", (TREE, {".github/workflows/ci.yml": b"workflow\n"})),
+    ("create_tree", (TREE, {"src/project/test_rule.py": b"test\n"})),
+    ("create_tree", (TREE, {"src/project/rule.py": b"invalid source\r\n"})),
+    ("create_tree", (TREE, {"src/project/rule.py": b"\xff\n"})),
+    ("create_tree", (TREE, {"src/allowed.py": b"1\n", "tests/test_rule.py": b"2\n"})),
+    ("create_tree", (TREE, {})),
+    ("create_tree", (TREE, {f"src/file{index}.py": b"1\n" for index in range(4)})),
     ("create_pull", (BRANCH, BRANCH, "Repair", "Verified")),
+    ("create_pull", (BRANCH, "codex/repair-elsewhere", "Repair", "Verified")),
     ("create_pull", (BRANCH, BASE, "Repair\ninvalid", "Verified")),
     ("create_pull", (BRANCH, BASE, "Repair", "x" * 8_193)),
 ])
@@ -180,6 +184,22 @@ def test_malformed_or_protected_operation_never_reaches_network(client, method, 
     with pytest.raises(GitHubError):
         getattr(writer, method)(*args)
     request.assert_not_called()
+
+
+def test_create_tree_sends_multiple_exact_blobs_in_one_request(client):
+    writer, request = client
+    request.return_value = response(201, {"sha": TREE})
+    files = {"src/nested/z.py": "return 'démarré'\n".encode(), "src/a.py": b"x = 1\n"}
+
+    assert writer.create_tree(PARENT, files) == TREE
+    request.assert_called_once()
+    assert json.loads(request.call_args.kwargs["body"]) == {
+        "base_tree": PARENT,
+        "tree": [
+            {"path": path, "mode": "100644", "type": "blob", "content": files[path].decode()}
+            for path in sorted(files)
+        ],
+    }
 
 
 def test_unexpected_responses_fail_closed_and_keep_diagnostics_safe(client):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,9 +24,11 @@ from .github_gateway import (
 )
 from .github_http import GitHubError
 from .github_intake import VALIDATOR_IMAGE
+from .github_write_http import _check_base_branch
 from .k2_runtime import K2_CONTEXTS, K2_SHA256, LLAMA_BUILD
 from .llama_model import K2_MODEL
-from .patches import apply_repair_candidate
+from .patches import apply_pilot_candidate, apply_repair_candidate
+from .policy import PatchSafetyPolicy
 from .workspace import hashes, read_snapshot, write_snapshot
 
 
@@ -37,7 +39,7 @@ class PublicationHTTP(Protocol):
     def ref(self, branch: str) -> str | None: ...
     def commit(self, sha: str) -> dict: ...
     def tree(self, sha: str) -> dict: ...
-    def create_tree(self, base_tree: str, path: str, content: bytes) -> str: ...
+    def create_tree(self, base_tree: str, files: Mapping[str, bytes]) -> str: ...
     def create_commit(self, tree: str, parent: str, message: str) -> str: ...
     def create_branch(self, branch: str, sha: str) -> None: ...
     def find_pulls(self, branch: str) -> list[dict]: ...
@@ -46,9 +48,8 @@ class PublicationHTTP(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class _VerifiedEdit:
-    path: str
-    before: bytes = field(repr=False)
-    after: bytes = field(repr=False)
+    before_files: dict[str, bytes] = field(repr=False)
+    after_files: dict[str, bytes] = field(repr=False)
     patch_sha256: str
     failed: int
     passed: int
@@ -78,6 +79,7 @@ def eligible_candidate(
     expected_head: str,
     *,
     checkpoint: SavedCheckpoint | None = None,
+    authorized_functions: Mapping[str, frozenset[str]] | None = None,
 ) -> _VerifiedEdit:
     """Recover only the exact bytes validated by the trusted repair controller."""
     source = failure.metadata
@@ -142,34 +144,40 @@ def eligible_candidate(
             raise GitHubError("repair does not corroborate the complete baseline test count")
         record = attempt["candidate"]
         candidate = PatchCandidate(**record)
-        if candidate.producer != K2_MODEL or len(candidate.changed_paths) != 1:
-            raise GitHubError("verified candidate must change one existing source file")
+        limit = 1 if authorized_functions is None else PatchSafetyPolicy().max_changed_files
+        if candidate.producer != K2_MODEL or not 1 <= len(candidate.changed_paths) <= limit:
+            raise GitHubError("verified candidate exceeds the authorized source scope")
         patch_digest = hashlib.sha256(candidate.patch.encode()).hexdigest()
         if checkpoint is None:
             if not any(response.get("candidate") == record for response in repair["inference"]):
                 raise GitHubError("verified repair has no matching K2 proposal")
-        elif candidate != checkpoint.candidate or patch_digest != checkpoint.patch_sha256:
+        elif (
+            candidate != checkpoint.candidate
+            or patch_digest != checkpoint.patch_sha256
+            or authorized_functions != checkpoint.authorized_functions
+        ):
             raise GitHubError("revalidated patch differs from the checkpoint")
-        path = candidate.changed_paths[0]
-        original = failure.files[path]
+        before = {path: failure.files[path] for path in candidate.changed_paths}
         with tempfile.TemporaryDirectory(prefix="self-healing-ci-publication-") as temporary:
             snapshot = Path(temporary) / "source"
             write_snapshot(failure.files, snapshot)
-            apply_repair_candidate(snapshot, candidate)
+            if authorized_functions is None:
+                apply_repair_candidate(snapshot, candidate)
+            else:
+                apply_pilot_candidate(snapshot, candidate, authorized_functions)
             reconstructed = read_snapshot(snapshot)
-        content = reconstructed[path]
+        after = {path: reconstructed[path] for path in candidate.changed_paths}
         if (
-            content == original
+            any(after[path] == original for path, original in before.items())
             or hashes(reconstructed) != attempt["candidate_sha256"]
-            or reconstructed != {**failure.files, path: content}
-            or (checkpoint is not None
-                and hashlib.sha256(content).hexdigest() != checkpoint.candidate_sha256)
+            or reconstructed != {**failure.files, **after}
+            or (checkpoint is not None and hashes(after) != checkpoint.content_digests)
         ):
             raise GitHubError("reconstructed candidate differs from verified candidate")
     except (KeyError, TypeError, ValueError, OSError):
         raise GitHubError("could not reconstruct the verified candidate") from None
     return _VerifiedEdit(
-        path, original, content, patch_digest, baseline[0], passed,
+        before, after, patch_digest, baseline[0], passed,
     )
 
 
@@ -204,13 +212,18 @@ def _require_tree_change(
     after: dict[str, tuple[str, str, str]],
     edit: _VerifiedEdit,
 ) -> None:
-    parts = edit.path.split("/")
-    ancestors = {"/".join(parts[:index]) for index in range(1, len(parts))}
+    ancestors = set()
+    for path in edit.before_files:
+        parts = path.split("/")
+        ancestors.update("/".join(parts[:index]) for index in range(1, len(parts)))
+    expected_changes = ancestors | edit.before_files.keys()
     if (
         before.keys() != after.keys()
-        or before.get(edit.path) != ("100644", "blob", _git_blob(edit.before))
-        or after.get(edit.path) != ("100644", "blob", _git_blob(edit.after))
-        or {path for path in before if before[path] != after[path]} != ancestors | {edit.path}
+        or any(before.get(path) != ("100644", "blob", _git_blob(content))
+               for path, content in edit.before_files.items())
+        or any(after.get(path) != ("100644", "blob", _git_blob(content))
+               for path, content in edit.after_files.items())
+        or {path for path in before if before[path] != after[path]} != expected_changes
         or any(before[path][:2] != ("040000", "tree") or after[path][:2] != before[path][:2]
                for path in ancestors)
     ):
@@ -248,9 +261,16 @@ def _require_repair_commit(
         raise GitHubError("repair branch has a conflicting commit")
 
 
-def _evidence_body(failure: GitHubFailure, edit: _VerifiedEdit) -> str:
+def _evidence_body(failure: GitHubFailure, edit: _VerifiedEdit, *, function_body: bool) -> str:
     source = failure.metadata
     url = f"https://github.com/{source['repository']}/actions/runs/{source['run_id']}"
+    scope = "The patch policy admitted one existing Python return expression. "
+    if function_body:
+        count = len(edit.after_files)
+        count_label = "1 file." if count == 1 else f"{count} files."
+        scope = (
+            f"The patch policy admitted authorized Python function-body edits in {count_label} "
+        )
     return (
         "## Isolated repair evidence\n\n"
         f"- [Failed GitHub Actions run]({url}), attempt {source['run_attempt']}, "
@@ -262,7 +282,7 @@ def _evidence_body(failure: GitHubFailure, edit: _VerifiedEdit) -> str:
         f"- Pinned validator image `{VALIDATOR_IMAGE}`, cleanup confirmed\n"
         f"- Model `{K2_MODEL}`, llama.cpp build {LLAMA_BUILD}, "
         f"candidate patch SHA-256 `{edit.patch_sha256}`\n\n"
-        "The patch policy admitted one existing Python return expression. "
+        f"{scope}"
         "GitHub and isolated pytest failure counts agreed. "
         "The isolated environment covers the approved Python test profile. "
         "Review the diff before taking further action.\n"
@@ -307,20 +327,24 @@ def publish_verified(
     publication: dict,
     *,
     checkpoint: SavedCheckpoint | None = None,
+    authorized_functions: Mapping[str, frozenset[str]] | None = None,
+    base_branch: str | None = None,
 ) -> None:
     """Create one immutable repair branch and pull request, or reconcile an exact match."""
     publication.update(status="blocked", mutation_requests=0)
     edit = eligible_candidate(
         profile, failure, repair, model_runtime, expected_head, checkpoint=checkpoint,
+        authorized_functions=authorized_functions,
     )
     source = failure.metadata
     branch = f"codex/repair-{source['run_id']}-{expected_head[:12]}"
     base = source.get("head_branch")
-    if not isinstance(base, str) or branch == base:
-        raise GitHubError("expected an authorized default-branch workflow run")
+    _check_base_branch(base)
+    if base_branch is not None and base != base_branch:
+        raise GitHubError("workflow run is outside the authorized publication base")
     base_tree = _sha(source.get("tree_sha"))
     title = f"Repair failed CI run {source['run_id']}"
-    body = _evidence_body(failure, edit)
+    body = _evidence_body(failure, edit, function_body=authorized_functions is not None)
     message = f"{title}\n\nVerified patch SHA-256: {edit.patch_sha256}"
     publication.update(branch=branch, expected_head=expected_head, patch_sha256=edit.patch_sha256)
 
@@ -330,7 +354,7 @@ def publish_verified(
         not _same_id(repository.get("id"), profile.repository_id)
         or repository.get("full_name") != profile.repository
         or repository.get("fork") is not False
-        or repository.get("default_branch") != base
+        or (base_branch is None and repository.get("default_branch") != base)
     ):
         raise GitHubError("publication repository or default branch differs from the failed run")
     _require_fresh_base(http, base, expected_head)
@@ -345,7 +369,7 @@ def publish_verified(
         if http.find_pulls(branch):
             raise GitHubError("a previous pull request already used the repair branch")
         publication["mutation_requests"] += 1
-        tree = http.create_tree(base_tree, edit.path, edit.after)
+        tree = http.create_tree(base_tree, edit.after_files)
         _require_tree_change(before, _tree_entries(http, tree), edit)
         publication["mutation_requests"] += 1
         branch_sha = http.create_commit(tree, expected_head, message)

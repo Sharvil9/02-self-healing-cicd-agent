@@ -122,11 +122,20 @@ def _authorized_functions(values: Sequence[str]) -> dict[str, frozenset[str]]:
     return {path: frozenset(names) for path, names in paths.items()}
 
 
+def _check_base_branch(branch: str) -> None:
+    from .github_write_http import _check_branch
+
+    _check_branch(branch)
+    if branch.lower().startswith("codex/repair-"):
+        raise GitHubError("agent-generated repair branches are outside publication scope")
+
+
 def _run(
     repository: str, run_id: int, profile: GitHubProfile, result: dict,
     server: Path, artifact: Path, context: int, expected_head: str | None,
     save_candidate: Path | None, resume_candidate: Path | None,
     functions: dict[str, frozenset[str]], queued_identity: tuple[int, str] | None,
+    base_branch: str | None, workflow_id: int | None,
 ) -> None:
     # Validate operator authorization before the controller contacts GitHub or starts K2.
     if repository != profile.repository or not 0 < run_id < 2**63:
@@ -135,9 +144,8 @@ def _run(
 
     if save_candidate is not None:
         github_checkpoint.check_checkpoint_destination(save_candidate)
-    gateway: GitHubGateway = GitHubActionsGateway(
-        GitHubHTTP.from_environment(profile.repository_id), profile
-    )
+    reader = GitHubHTTP.from_environment(profile.repository_id)
+    gateway: GitHubGateway = GitHubActionsGateway(reader, profile)
     failure = gateway.retrieve_workflow_failure(repository, run_id)
     result["github"] = {key: failure.metadata[key] for key in _PROVENANCE_FIELDS}
     if expected_head is not None and failure.evidence.commit_sha != expected_head:
@@ -146,10 +154,23 @@ def _run(
         failure.metadata["run_attempt"], failure.evidence.commit_sha,
     ):
         raise GitHubError("failed run head or attempt differs from the approved queued selection")
+    if workflow_id is not None and failure.metadata["workflow_id"] != workflow_id:
+        raise GitHubError("failed run workflow differs from the approved queued selection")
+    if base_branch is not None:
+        from .github_write_http import GitHubWriteHTTP
+
+        if (
+            failure.metadata["head_branch"] != base_branch
+            or GitHubWriteHTTP(repository, profile.repository_id, reader).ref(base_branch)
+            != expected_head
+        ):
+            raise GitHubError("approved base branch is stale or differs from the failed run")
     provenance = {key: failure.metadata[key] for key in _CHECKPOINT_FIELDS}
     saved = None
     if resume_candidate is not None:
-        saved = github_checkpoint.load_checkpoint(resume_candidate, provenance)
+        saved = github_checkpoint.load_checkpoint(
+            resume_candidate, provenance, authorized_functions=functions or None,
+        )
         result.update(candidate_source="checkpoint", model=None)
     result["stage"] = "repair"
     runtime = None
@@ -173,7 +194,7 @@ def _run(
         }
         if saved is not None:
             options["saved_candidate"] = saved.candidate
-        elif functions:
+        if functions:
             options["authorized_functions"] = functions
             result["scope"] = "authorized_function_bodies"
         repair = repair_repository(snapshot, model, **options)
@@ -185,18 +206,22 @@ def _run(
 
         result["stage"] = "github_publication"
         if save_candidate is not None:
-            edit = eligible_candidate(profile, failure, repair, runtime, expected_head)
+            edit = eligible_candidate(
+                profile, failure, repair, runtime, expected_head,
+                authorized_functions=functions or None,
+            )
             attempt = repair["attempts"][-1]
             github_checkpoint.save_checkpoint(
                 save_candidate, provenance, PatchCandidate(**attempt["candidate"]),
-                hashlib.sha256(edit.after).hexdigest(),
+                {path: hashlib.sha256(data).hexdigest() for path, data in edit.after_files.items()},
                 result["attempts"][-1]["validation"],
+                authorized_functions=functions or None,
             )
             result["candidate_saved"] = True
         publish_verified(
             lambda: GitHubWriteHTTP.from_environment(repository, profile.repository_id),
             profile, failure, repair, runtime, expected_head, result["publication"],
-            checkpoint=saved,
+            checkpoint=saved, authorized_functions=functions or None, base_branch=base_branch,
         )
 
 
@@ -218,6 +243,8 @@ def repair_github(
     allow_functions: Sequence[str] = (),
     expected_attempt: int | None = None,
     expected_run_head: str | None = None,
+    base_branch: str | None = None,
+    expected_workflow_id: int | None = None,
 ) -> int:
     """Repair one CI failure and publish only on explicit commit-bound opt-in."""
     milestone = "M04" if expected_head is not None else "M05" if allow_functions else "M03"
@@ -236,8 +263,10 @@ def repair_github(
             profile = _profile_from_environment(workflow_path, workflow_sha256, job_name, step_name)
             if expected_head is not None:
                 _sha(expected_head)
-                if allow_functions or expected_attempt is not None or expected_run_head is not None:
-                    raise GitHubError("publication uses the existing single-expression profile")
+            if base_branch is not None:
+                _check_base_branch(base_branch)
+                if expected_head is None:
+                    raise GitHubError("an explicit base branch requires publication authorization")
             if (
                 ((save_candidate or resume_candidate) and expected_head is None)
                 or (save_candidate is not None and resume_candidate is not None)
@@ -248,10 +277,14 @@ def repair_github(
                 if not _positive_id(expected_attempt):
                     raise GitHubError("queued run selection requires a positive run attempt")
                 queued_identity = (expected_attempt, _sha(expected_run_head))
+            if expected_workflow_id is not None and (
+                not _positive_id(expected_workflow_id) or queued_identity is None
+            ):
+                raise GitHubError("workflow ID requires an exact queued run selection")
             _run(
                 repository, run_id, profile, result, server, artifact, context, expected_head,
                 save_candidate, resume_candidate, _authorized_functions(allow_functions),
-                queued_identity,
+                queued_identity, base_branch, expected_workflow_id,
             )
         except GitHubError as error:
             # Transport and gateway exceptions are fixed diagnostics without response content.

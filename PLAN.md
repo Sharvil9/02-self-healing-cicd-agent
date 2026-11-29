@@ -305,21 +305,57 @@ A second scan recovered the queued run and inserted zero duplicates.
 Targeted tests verified transaction rollback, concurrent deduplication
 and recovery after interruption.
 
-The read-only repair command can check a queued attempt and head and opt
-into named top-level function bodies in up to three existing source files.
-The controller preserves the ordinary execution-feedback path. A controlled
-two-file patch passed in OrbStack after a reproduced red baseline. That
-check used a fixed candidate. Live K2 results remain those recorded in M03
-and M04. Publication remains single-expression.
+The autonomous worker now selects a failed run on an explicitly approved
+branch, claims its exact head and attempt in SQLite, and checks freshness
+before inference and publication. It records a terminal outcome and holds
+an exclusive queue lock. A restart can recover an interrupted job once
+from a private verified checkpoint. Published heads are deduplicated across
+new run IDs and attempts in the same queue. Repair-branch events are ignored.
 
-The targeted discovery, queue, intake, publisher, runtime and patch tests
-passed 349 checks. Ruff and Git diff checks passed.
+On the authorized private repo, the worker discovered a fresh failed push
+without receiving a run ID. OrbStack reproduced two failures and three
+passes. A genuine K2 proposal changed both authorized files and all five
+tests passed. The App opened one PR against the unchanged demo target, and
+GitHub Actions independently passed all five tests. Readback matched both
+remote file hashes and the PR evidence. The original demo PR and default
+branch were preserved. A repeat worker processed zero jobs, and a separate
+checkpoint replay returned the same PR with zero model calls and no
+mutation requests.
 
-Broaden the frozen evaluation set before expanding repair policy. Test injection resistance, unsafe patches, dependency provisioning, resource exhaustion, duplicate deliveries, forks, and evidence integrity.
+The existing policy rejected ordinary Python identity comparisons. Regression
+checks reproduced both rejections before admitting `is` and `is not` in
+authorized function bodies. A controlled lint and configuration pytest
+profile went from one failure and one pass to two passes in OrbStack.
+Third-party dependency resolution, package builds and standalone linter
+failures are outside the pinned pytest verifier. Handling them requires
+separate reviewed commands and offline inputs, plus an explicit patch policy
+for any metadata edits.
 
-Keep the historical blocked rounding case and the successful M03
-execution-informed revision. Test whether that behavior generalizes across
-the frozen cases and expand verified multi-file repair in targeted work.
+## Milestone 06: reproduction and final demonstration
+
+The [reproduction runbook](README.md#run-the-autonomous-demo) covers the
+locked environment, pinned artifacts, narrow App permissions and the
+autonomous command. The published tree contains source, tests and
+aggregate results. Exact private patches, queue state and run locators
+remain in owner-only local storage.
+
+All live results below used the same K2 Q8_0 artifact, llama.cpp b12823,
+an 8K context and the pinned OrbStack image. The local elapsed time is the
+controller's reported repair duration. GitHub scheduling is outside it.
+
+| Live verification | Baseline pytest | Verified pytest | Model calls | Local elapsed | GitHub result |
+| --- | --- | --- | ---: | ---: | --- |
+| M03 manual intake | 1 failed, 2 passed | 3 passed after an execution-informed revision | 2 | 304.9 s | Read-only |
+| M04 single-file publication | 1 failed, 2 passed | 3 passed after an execution-informed revision | 2 | 301.4 s | Repair-branch CI passed |
+| M05 autonomous two-file repair | 2 failed, 3 passed | 5 passed on the first proposal | 1 | 95.7 s | Repair-branch CI passed |
+
+M03 and M04 exercised the same defect. These observations establish the
+demonstrated paths on two cases. They provide no general repair success
+rate. The historical blocked rounding probe and model screening remain
+unchanged. The final matrix passed 477 tests with live OrbStack probes.
+Locked sync, both lock checks, Ruff, wheel and source builds, and the Git
+diff check passed. The standalone M01 fixture retained its expected
+`11 == 10` failure.
 
 ## Local model screening and repair pilot
 

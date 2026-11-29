@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import keyword
 import os
 import secrets
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,8 @@ from .github_gateway import (
 )
 from .github_http import GitHubError, _decode_json
 from .llama_model import K2_MODEL
-from .patches import PatchRejected, candidate_paths
+from .patches import PatchRejected, _validate_source_path, candidate_paths
+from .policy import PatchSafetyPolicy
 
 _MAX_CHECKPOINT_BYTES = 128_000
 _ID_FIELDS = ("repository_id", "run_id", "run_attempt", "job_id")
@@ -40,6 +42,7 @@ _TEXT_FIELDS = {
 _FIELDS = {
     "schema", "provenance", "patch", "path", "patch_sha256", "candidate_sha256", "validation",
 }
+_BODY_FIELDS = (_FIELDS - {"path"}) | {"paths", "authorized_functions"}
 _VALIDATION_FIELDS = (
     "passed", "exit_code", "timed_out", "output_limited",
     "image_id", "cleanup_confirmed", "pytest_passed_count",
@@ -52,7 +55,14 @@ class SavedCheckpoint:
 
     candidate: PatchCandidate = field(repr=False)
     patch_sha256: str
-    candidate_sha256: str
+    candidate_sha256: str | dict[str, str]
+    authorized_functions: dict[str, frozenset[str]] | None = None
+
+    @property
+    def content_digests(self) -> dict[str, str]:
+        if isinstance(self.candidate_sha256, str):
+            return {self.candidate.changed_paths[0]: self.candidate_sha256}
+        return self.candidate_sha256
 
 
 @contextmanager
@@ -120,38 +130,88 @@ def _validation_record(value: object) -> dict:
     return {name: value[name] for name in _VALIDATION_FIELDS}
 
 
-def _patch_digest(candidate: PatchCandidate) -> str:
+def _function_scope(functions: Mapping[str, frozenset[str]]) -> dict[str, list[str]]:
+    if not 1 <= len(functions) <= PatchSafetyPolicy().max_changed_files:
+        raise GitHubError("repair checkpoint requires a bounded function scope")
+    scope = {}
+    for path, names in functions.items():
+        try:
+            if not isinstance(path, str) or len(path) > 220:
+                raise PatchRejected("invalid source path")
+            _validate_source_path(path)
+        except PatchRejected:
+            raise GitHubError("repair checkpoint requires an eligible Python source path") from None
+        if (
+            not isinstance(names, frozenset)
+            or not names
+            or any(
+                not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name)
+                for name in names
+            )
+        ):
+            raise GitHubError("repair checkpoint requires valid authorized function names")
+        scope[path] = sorted(names)
+    return scope
+
+
+def _patch_digest(
+    candidate: PatchCandidate, scope: dict[str, list[str]] | None,
+) -> str:
     try:
         declared = candidate.changed_paths
-        if len(declared) != 1 or candidate_paths(candidate) != declared:
-            raise PatchRejected("candidate must change one path")
+        if (
+            (scope is None and len(declared) != 1)
+            or (scope is not None and not set(declared) <= scope.keys())
+            or candidate_paths(candidate) != declared
+        ):
+            raise PatchRejected("candidate paths do not match the authorized scope")
         patch = candidate.patch.encode("utf-8")
     except (TypeError, ValueError):
-        raise GitHubError("repair checkpoint must contain one canonical source diff") from None
+        raise GitHubError("checkpoint requires a canonical source diff in scope") from None
     if _KNOWN_CREDENTIAL.search(patch):
         raise GitHubError("repair checkpoint diff appears to contain a credential")
     return hashlib.sha256(patch).hexdigest()
+
+
+def _source_digests(paths: tuple[str, ...], value: object) -> dict[str, str]:
+    if isinstance(value, str) and len(paths) == 1:
+        value = {paths[0]: value}
+    if (
+        not isinstance(value, dict)
+        or value.keys() != set(paths)
+        or any(not _matches(digest, _SHA256) for digest in value.values())
+    ):
+        raise GitHubError("repair checkpoint requires a digest for each changed source file")
+    return value
 
 
 def save_checkpoint(
     path: Path,
     provenance: dict,
     candidate: PatchCandidate,
-    candidate_sha256: str,
+    candidate_sha256: str | dict[str, str],
     validation: dict,
+    *,
+    authorized_functions: Mapping[str, frozenset[str]] | None = None,
 ) -> None:
     """Sync exact verified bytes, then install the file atomically without replacement."""
-    if candidate.producer != K2_MODEL or not _matches(candidate_sha256, _SHA256):
-        raise GitHubError("repair checkpoint requires K2 candidate provenance and a source digest")
-    data = (json.dumps({
-        "schema": 1,
+    if candidate.producer != K2_MODEL:
+        raise GitHubError("repair checkpoint requires K2 candidate provenance")
+    scope = _function_scope(authorized_functions) if authorized_functions is not None else None
+    patch_digest = _patch_digest(candidate, scope)
+    paths = candidate.changed_paths
+    digests = _source_digests(paths, candidate_sha256)
+    record = {
         "provenance": _provenance(provenance),
         "patch": candidate.patch,
-        "path": candidate.changed_paths[0] if candidate.changed_paths else None,
-        "patch_sha256": _patch_digest(candidate),
-        "candidate_sha256": candidate_sha256,
+        "patch_sha256": patch_digest,
         "validation": _validation_record(validation),
-    }, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    }
+    if scope is None:
+        record.update(schema=1, path=paths[0], candidate_sha256=digests[paths[0]])
+    else:
+        record.update(schema=2, paths=paths, candidate_sha256=digests, authorized_functions=scope)
+    data = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     if len(data) > _MAX_CHECKPOINT_BYTES:
         raise GitHubError("repair checkpoint exceeds the byte limit")
     try:
@@ -202,31 +262,44 @@ def _read_checkpoint(path: Path) -> bytes:
     return raw
 
 
-def load_checkpoint(path: Path, provenance: dict) -> SavedCheckpoint:
+def load_checkpoint(
+    path: Path,
+    provenance: dict,
+    *,
+    authorized_functions: Mapping[str, frozenset[str]] | None = None,
+) -> SavedCheckpoint:
     """Match the saved proposal to freshly authenticated immutable GitHub metadata."""
     raw = _read_checkpoint(path)
     try:
         value = _decode_json(raw)
     except GitHubError:
         raise GitHubError("repair checkpoint contains invalid JSON") from None
-    if (
-        not isinstance(value, dict) or value.keys() != _FIELDS
-        or type(value["schema"]) is not int or value["schema"] != 1
-    ):
+    scope = _function_scope(authorized_functions) if authorized_functions is not None else None
+    fields, schema = (_FIELDS, 1) if scope is None else (_BODY_FIELDS, 2)
+    if not isinstance(value, dict) or value.keys() != fields or type(value["schema"]) is not int:
         raise GitHubError("repair checkpoint has an unsupported schema")
+    if value["schema"] != schema or (scope is not None and value["authorized_functions"] != scope):
+        raise GitHubError("repair checkpoint does not match the authorized function scope")
     if _provenance(value["provenance"]) != _provenance(provenance):
         raise GitHubError("repair checkpoint does not match the approved failed run")
     _validation_record(value["validation"])
-    patch, changed_path = value["patch"], value["path"]
+    patch = value["patch"]
+    paths = [value["path"]] if scope is None else value["paths"]
+    digests = value["candidate_sha256"]
     if (
         not isinstance(patch, str)
         or not patch.strip()
-        or not isinstance(changed_path, str)
-        or not _matches(value["candidate_sha256"], _SHA256)
+        or not isinstance(paths, list)
+        or not 1 <= len(paths) <= PatchSafetyPolicy().max_changed_files
+        or any(not isinstance(path, str) or not 0 < len(path) <= 220 for path in paths)
+        or (scope is None and not _matches(digests, _SHA256))
+        or (scope is not None and not isinstance(digests, dict))
     ):
         raise GitHubError("repair checkpoint contains an invalid candidate")
-    candidate = PatchCandidate(patch, (changed_path,), "Replay the verified K2 patch", K2_MODEL)
-    digest = _patch_digest(candidate)
+    candidate = PatchCandidate(patch, tuple(paths), "Replay the verified K2 patch", K2_MODEL)
+    digest = _patch_digest(candidate, scope)
+    _source_digests(candidate.changed_paths, digests)
     if digest != value["patch_sha256"]:
         raise GitHubError("repair checkpoint patch digest does not match its exact bytes")
-    return SavedCheckpoint(candidate, digest, value["candidate_sha256"])
+    bound_scope = {key: frozenset(names) for key, names in scope.items()} if scope else None
+    return SavedCheckpoint(candidate, digest, digests, bound_scope)

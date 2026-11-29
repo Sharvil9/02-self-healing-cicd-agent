@@ -1,5 +1,7 @@
 import hashlib
 from copy import deepcopy
+from dataclasses import replace
+from difflib import unified_diff
 from unittest.mock import Mock
 
 import pytest
@@ -33,6 +35,16 @@ PATCH = (
     "-    return value + 1\n"
     "+    return value + 2\n"
 )
+SECOND_PATH = "src/nested/discount.py"
+SECOND_ORIGINAL = b"def discount(amount):\n    return amount\n"
+BODY_REPAIRED = {
+    PATH: b"def total(value):\n    result = value + 2\n    return result\n",
+    SECOND_PATH: (
+        b"def discount(amount):\n    if amount > 0:\n        return amount - 1\n    return 0\n"
+    ),
+}
+BODY_SCOPE = {PATH: frozenset({"total"}), SECOND_PATH: frozenset({"discount"})}
+EXPLICIT_BASE = "maintenance/next"
 
 
 def _validation(exit_code, stdout):
@@ -112,6 +124,8 @@ def _git_blob(content):
 class GitHubFake:
     def __init__(self):
         self.refs = {"main": HEAD}
+        self.base_branch = "main"
+        self.expected_files = {PATH: REPAIRED}
         self.repo = {"id": REPO_ID, "full_name": REPO, "fork": False, "default_branch": "main"}
         self.commits = {HEAD: {"sha": HEAD, "tree": {"sha": BASE_TREE}}}
         entries = [
@@ -127,14 +141,14 @@ class GitHubFake:
         self.lose_branch_response = False
         self.lose_pull_response = False
         self.fail_pull_request = False
-        self.corrupt_tree = False
+        self.corrupt_tree_path = None
 
     def repository(self):
         return self.repo
 
     def ref(self, branch):
         if self.calls and self.calls[-1] == self.move_before_call:
-            self.refs["main"] = "f" * 40
+            self.refs[self.base_branch] = "f" * 40
         return self.refs.get(branch)
 
     def commit(self, sha):
@@ -143,15 +157,21 @@ class GitHubFake:
     def tree(self, sha):
         return self.trees[sha]
 
-    def create_tree(self, base_tree, path, content):
-        assert (base_tree, path, content) == (BASE_TREE, PATH, REPAIRED)
+    def create_tree(self, base_tree, files):
+        assert (base_tree, files) == (BASE_TREE, self.expected_files)
         self.calls.append("tree")
         tree = deepcopy(self.trees[base_tree])
         tree["sha"] = REPAIR_TREE
-        tree["tree"][0]["sha"] = "5" * 40
-        tree["tree"][1]["sha"] = _git_blob(content)
-        if self.corrupt_tree:
-            tree["tree"][3]["sha"] = "6" * 40
+        for entry in tree["tree"]:
+            path = entry["path"]
+            if path in files:
+                entry["sha"] = _git_blob(files[path])
+            elif entry["type"] == "tree" and any(file.startswith(path + "/") for file in files):
+                entry["sha"] = "5" * 40
+        if self.corrupt_tree_path is not None:
+            next(entry for entry in tree["tree"] if entry["path"] == self.corrupt_tree_path)[
+                "sha"
+            ] = "6" * 40
         self.trees[REPAIR_TREE] = tree
         return REPAIR_TREE
 
@@ -175,7 +195,7 @@ class GitHubFake:
         return self.pulls[:]
 
     def create_pull(self, branch, base, title, body):
-        assert (branch, base) == (BRANCH, "main")
+        assert (branch, base) == (BRANCH, self.base_branch)
         self.calls.append("pull")
         if self.fail_pull_request:
             raise GitHubError("request failed before creating a pull request")
@@ -315,7 +335,7 @@ def test_rechecks_base_and_preserves_known_partial_state(handoff, last_mutation)
 
 def test_corrupted_tree_cannot_reach_commit_or_branch_creation(handoff):
     fake = GitHubFake()
-    fake.corrupt_tree = True
+    fake.corrupt_tree_path = "tests/test_calc.py"
 
     with pytest.raises(GitHubError, match="outside the verified source edit"):
         publish_verified(lambda: fake, *handoff, HEAD, {})
@@ -354,3 +374,109 @@ def test_missing_pull_after_failed_post_retains_branch_without_retry(handoff):
     assert report["status"] == "blocked"
     assert report["branch_state"] == "confirmed" and report["pull_request_state"] == "requested"
     assert fake.refs == {"main": HEAD, BRANCH: REPAIR_COMMIT}
+
+
+@pytest.fixture
+def body_repair(handoff):
+    profile, failure, repair, runtime = handoff
+    files = {**failure.files, SECOND_PATH: SECOND_ORIGINAL}
+    failure = replace(
+        failure, files=files, metadata={**failure.metadata, "head_branch": EXPLICIT_BASE},
+    )
+    patch = "".join(
+        line
+        for path, content in BODY_REPAIRED.items()
+        for line in unified_diff(
+            files[path].decode().splitlines(keepends=True),
+            content.decode().splitlines(keepends=True), fromfile=f"a/{path}", tofile=f"b/{path}",
+        )
+    )
+    candidate = repair["attempts"][0]["candidate"]
+    candidate.update(patch=patch, changed_paths=tuple(BODY_REPAIRED))
+    repair["inference"][0]["candidate"] = deepcopy(candidate)
+    repair["attempts"][0]["candidate_sha256"] = hashes({**files, **BODY_REPAIRED})
+    repair["original_sha256"] = hashes(files)
+
+    fake = GitHubFake()
+    fake.refs.update(main="f" * 40, **{EXPLICIT_BASE: HEAD})
+    fake.base_branch = EXPLICIT_BASE
+    fake.expected_files = BODY_REPAIRED
+    fake.trees[BASE_TREE]["tree"].extend([
+        _entry("src/nested", "040000", "tree", "7" * 40),
+        _entry(SECOND_PATH, "100644", "blob", _git_blob(SECOND_ORIGINAL)),
+    ])
+    return fake, profile, failure, repair, runtime
+
+
+def test_authorized_multiple_files_publish_to_explicit_base_and_replay(body_repair):
+    fake, profile, failure, repair, runtime = body_repair
+    options = {"authorized_functions": BODY_SCOPE, "base_branch": EXPLICIT_BASE}
+    report = {}
+    publish_verified(lambda: fake, profile, failure, repair, runtime, HEAD, report, **options)
+    assert report["status"] == "published" and report["mutation_requests"] == 4
+    assert fake.refs == {"main": "f" * 40, EXPLICIT_BASE: HEAD, BRANCH: REPAIR_COMMIT}
+    assert "authorized Python function-body edits in 2 files" in fake.pulls[0]["body"]
+
+    candidate = PatchCandidate(**repair["attempts"][0]["candidate"])
+    checkpoint = SavedCheckpoint(
+        candidate, report["patch_sha256"], hashes(BODY_REPAIRED), BODY_SCOPE,
+    )
+    repair.update(
+        model=None, inference=[], candidate_source="checkpoint", counters={"model_calls": 0},
+    )
+    repeated = {}
+    publish_verified(
+        lambda: fake, profile, failure, repair, None, HEAD, repeated,
+        checkpoint=checkpoint, **options,
+    )
+    assert repeated == {**report, "mutation_requests": 0}
+
+    wrong = replace(
+        checkpoint, candidate_sha256={**checkpoint.content_digests, SECOND_PATH: "9" * 64},
+    )
+    factory = Mock(return_value=fake)
+    with pytest.raises(GitHubError, match="reconstructed candidate differs"):
+        publish_verified(
+            factory, profile, failure, repair, None, HEAD, {},
+            checkpoint=wrong, **options,
+        )
+    factory.assert_not_called()
+    assert fake.calls == ["tree", "commit", "branch", "pull"]
+
+
+def test_explicit_base_requires_exact_approved_run_branch(body_repair):
+    fake, profile, failure, repair, runtime = body_repair
+    factory = Mock(return_value=fake)
+    with pytest.raises(GitHubError, match="authorized publication base"):
+        publish_verified(
+            factory, profile, failure, repair, runtime, HEAD, {},
+            authorized_functions=BODY_SCOPE, base_branch="main",
+        )
+    factory.assert_not_called()
+    with pytest.raises(GitHubError, match="default branch differs"):
+        publish_verified(
+            factory, profile, failure, repair, runtime, HEAD, {},
+            authorized_functions=BODY_SCOPE,
+        )
+    assert fake.calls == []
+
+    failure = replace(failure, metadata={**failure.metadata, "head_branch": "codex/repair-old"})
+    factory.reset_mock()
+    with pytest.raises(GitHubError, match="repair branches cannot serve"):
+        publish_verified(
+            factory, profile, failure, repair, runtime, HEAD, {},
+            authorized_functions=BODY_SCOPE, base_branch="codex/repair-old",
+        )
+    factory.assert_not_called()
+
+
+def test_forged_second_blob_cannot_reach_commit_or_ref_creation(body_repair):
+    fake, profile, failure, repair, runtime = body_repair
+    fake.corrupt_tree_path = SECOND_PATH
+    with pytest.raises(GitHubError, match="outside the verified source edit"):
+        publish_verified(
+            lambda: fake, profile, failure, repair, runtime, HEAD, {},
+            authorized_functions=BODY_SCOPE, base_branch=EXPLICIT_BASE,
+        )
+    assert fake.calls == ["tree"]
+    assert fake.refs == {"main": "f" * 40, EXPLICIT_BASE: HEAD}

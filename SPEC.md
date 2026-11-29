@@ -39,8 +39,9 @@ imports candidate functions. General Python, imports and class edits,
 dependency installation, workflow changes and broad external repairs require
 additional admission and independent verification work.
 
-The manual GitHub command uses its own narrower patch policy and the
-provisionally approved K2 runtime. [Plan and evidence](PLAN.md#milestone-03-github-ci-failure-retrieval)
+The GitHub commands default to the narrower return-expression patch policy.
+Explicitly authorized function-body scope uses the broader policy and the
+same pinned K2 runtime. [Plan and evidence](PLAN.md#milestone-03-github-ci-failure-retrieval)
 
 ## M02 scope
 
@@ -269,7 +270,7 @@ A concurrent change can leave a branch or pull request requiring review.
 The report records the known partial state. The publisher has no path to
 rewrite refs, change the default branch, merge, approve or deploy.
 
-### M05 detection and authorized repair
+### M05 autonomous processing and authorized repair
 
 `watch-github` inspects one bounded page per poll for an approved numeric
 workflow in the configured repository. It admits same-repository failed
@@ -278,10 +279,22 @@ to the reviewed repository and workflow profile and deduplicates by
 repository ID, run ID and attempt. A restart reads committed pending
 entries. Conflicting head provenance aborts the transaction.
 
-Discovery grants no execution authority. `repair-github` can bind a queued
-selection to its attempt and head. It fetches and verifies the immutable
-workflow and snapshot before any inference. With explicit function
-authorizations, it can use the existing bounded function-body policy on up
-to three source files. Baseline reproduction, real execution feedback,
-bounded K2 escalation and complete candidate test counts still apply.
-Expanded repairs run in disposable workspaces and produce local evidence.
+Discovery grants no execution authority. `auto-github` binds the queue to
+the approved branch, workflow ID and function scope and serializes workers
+sharing that state. It rejects its repair branch namespace and checks the
+exact discovered run attempt, workflow, commit and live base before
+inference. It claims each job durably and reclaims an interrupted job once.
+Recovery requires a saved candidate to launch verification. A published
+head is deduplicated even under a new workflow run or attempt.
+
+With explicit function authorizations, the controller can use the existing
+bounded function-body policy on up to three source files. It retains ordinary
+baseline reproduction, real execution feedback, bounded K2 escalation and
+complete test counts. Multi-file checkpoints bind the full profile and each
+repaired file hash. The publisher rechecks the changed blob and ancestor
+tree entries and targets the exact approved base.
+
+The worker uses the approved pytest verifier. Pure source-level lint and
+configuration invariants can be tested with that verifier. A separate
+dependency, packaging, linter or build execution recipe requires a reviewed
+profile and independently pinned verifier before support can be added.

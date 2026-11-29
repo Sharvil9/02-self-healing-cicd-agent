@@ -49,6 +49,7 @@ def _matches_workflow_path(run: dict, path: str) -> bool:
 
 def discover_failures(
     http: GitHubHTTP, profile: GitHubProfile, workflow_id: int,
+    *, base_branch: str | None = None,
 ) -> tuple[DiscoveredFailure, ...]:
     """List a first page from the authorized workflow using the read-only App scope."""
     if not _positive_id(workflow_id):
@@ -86,5 +87,10 @@ def discover_failures(
         if run_id in seen_run_ids:
             raise GitHubError("GitHub discovery returned a duplicate workflow run ID")
         seen_run_ids.add(run_id)
-        discovered.append(DiscoveredFailure(run_id, attempt, _sha(run.get("head_sha"))))
+        head_sha = _sha(run.get("head_sha"))
+        branch = run.get("head_branch")
+        if isinstance(branch, str) and branch.lower().startswith("codex/repair-"):
+            continue
+        if base_branch is None or branch == base_branch:
+            discovered.append(DiscoveredFailure(run_id, attempt, head_sha))
     return tuple(discovered)

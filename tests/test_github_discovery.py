@@ -58,6 +58,18 @@ def test_empty_page_has_no_candidates():
     assert discover_failures(stub([]), PROFILE, WORKFLOW_ID) == ()
 
 
+def test_filters_agent_branch_and_other_branches_before_queueing():
+    candidates = [
+        run(51, head_branch="codex/repair-42-aaaaaaaaaaaa"),
+        run(52, head_branch="approved"),
+        run(53, head_branch="unapproved"),
+    ]
+    assert discover_failures(
+        stub(candidates), PROFILE, WORKFLOW_ID, base_branch="approved",
+    ) == (DiscoveredFailure(52, 2, SHA),)
+    found = discover_failures(stub(candidates), PROFILE, WORKFLOW_ID)
+    assert tuple(item.run_id for item in found) == (52, 53)
+
 @pytest.mark.parametrize("workflow_id", [0, True, "57", 2**63])
 def test_invalid_workflow_id_cannot_reach_the_network(workflow_id):
     http = stub([])
