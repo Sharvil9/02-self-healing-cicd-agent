@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import json
 import secrets
 import socket
 import subprocess
@@ -180,3 +181,24 @@ class K2RepairSession:
         if self.stop.is_set() or self.process.poll() is not None:
             raise LlamaInfrastructureError(self.interruption or "M03 local K2 exited")
         return response
+
+    def investigate(self, request: dict, remaining: float) -> tuple[str, float]:
+        deadline = time.monotonic() + remaining
+        if remaining < 1:
+            raise LlamaInfrastructureError("investigation deadline reached")
+        if self.process is None:
+            self._start()
+        timeout = min(180, deadline - time.monotonic())
+        if self.stop.is_set() or self.process.poll() is not None or timeout < 1:
+            raise LlamaInfrastructureError(self.interruption or "investigation deadline reached")
+        self.metadata["requests"].append({
+            "effort": request.get("chat_template_kwargs", {}).get("reasoning_effort", "low"),
+            "max_tokens": request["max_tokens"], "deadline_seconds": timeout,
+        })
+        reply = LlamaCppBackend(
+            port=self.port, api_key=self.key, model=self.model,
+            timeout_seconds=timeout, max_tokens=request["max_tokens"],
+        ).request(json.dumps(request, ensure_ascii=False), timeout)
+        if self.stop.is_set() or self.process.poll() is not None:
+            raise LlamaInfrastructureError(self.interruption or "local K2 exited")
+        return reply

@@ -8,6 +8,14 @@ controlled Python fixtures: local Ollama inference, deterministic patch
 admission, and a Docker validator. M03 connects that loop to manually selected
 GitHub Actions failure evidence through a read-only GitHub App.
 M04 adds an explicit publication command for a verified repair.
+V1 is preserved by the `v1-prototype` tag. Its fixed-context repair path
+remains available as a reference and compatibility mode.
+
+V2.1 lets the model choose investigative actions, request additional
+evidence, revise its hypothesis and decide when to propose a repair. The
+controller owns authorization, deterministic dispatch, isolation, budgets
+and independent verification. A model request grants neither shell access
+nor permission to expand the approved repository or patch scope.
 
 The provisional M03 model is the checksum-pinned K2-Horizon 7B Q8_0
 checkpoint served by llama.cpp b12823. The normal context is 8K. Use 16K
@@ -97,6 +105,9 @@ and terminal outcome. Candidate execution stays in the container.
   Discovered runs require the ordinary authenticated intake checks.
   Expanded repair and publication require explicit existing function
   authorizations and per-file verification. Preserve the approved base ref.
+- The V2.1 investigative GitHub mode is opt-in. Keep full tool evidence in
+  owner-only local acceptance reports. GitHub reports retain only action
+  metadata and the existing verification summary.
 
 ## Evidence vocabulary
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import difflib
 import hashlib
 import json
 import re
@@ -330,6 +331,38 @@ class GitHubActionsGateway:
         if len(json.dumps(context, ensure_ascii=False).encode()) > MAX_SOURCE_JSON_BYTES:
             raise GitHubError("Python snapshot exceeds serialized context limit")
         return files, sum(map(len, files.values()))
+
+    def investigation_history(self, failure: GitHubFailure, path: str | None) -> object:
+        """Inspect immutable commit metadata or a snapshot path in the sole parent."""
+        head = failure.evidence.commit_sha
+        current = self._http.get_json(f"{self._repo_path}/git/commits/{_sha(head)}")
+        parents = current.get("parents")
+        if current.get("sha") != head or not isinstance(parents, list) or len(parents) > 8:
+            raise GitHubError("invalid investigation commit provenance")
+        identities = [_sha(_object(value).get("sha")) for value in parents]
+        if path is None:
+            return {"head": head, "parents": identities}
+        if path not in failure.files or len(identities) != 1:
+            return {"available": False}
+        parent = identities[0]
+        commit = self._http.get_json(f"{self._repo_path}/git/commits/{parent}")
+        tree_sha = _sha(_object(commit.get("tree")).get("sha"))
+        tree = self._http.get_json(f"{self._repo_path}/git/trees/{tree_sha}?recursive=1")
+        entries = tree.get("tree")
+        if (commit.get("sha") != parent or tree.get("sha") != tree_sha
+                or tree.get("truncated") is not False or not isinstance(entries, list)
+                or len(entries) > MAX_TREE_ENTRIES):
+            raise GitHubError("invalid investigation parent tree")
+        matches = [_object(entry) for entry in entries if _object(entry).get("path") == path]
+        if len(matches) != 1:
+            return {"available": False}
+        before = self._read_blob(_blob_entry(matches[0], MAX_PYTHON_FILE_BYTES))
+        if _KNOWN_CREDENTIAL.search(before):
+            return {"available": False}
+        return "".join(difflib.unified_diff(
+            before.decode().splitlines(True), failure.files[path].decode().splitlines(True),
+            fromfile="parent/" + path, tofile="head/" + path, n=2,
+        ))
 
     def retrieve_workflow_failure(self, repository: str, run_id: int) -> GitHubFailure:
         if repository != self._profile.repository or not _positive_id(run_id):

@@ -346,6 +346,30 @@ formatting-only changes, dependency installs and lockfile fixes, package
 build failures, and edits to workflow or configuration files remain
 unsupported. The publisher creates repair branches and PRs for human review.
 
+## V2.1 investigative repair
+
+Use an authorized local Git checkout containing canonical Python files
+under `src/` and `tests/`. Give the runner a fresh report in an existing
+owner-only directory outside Git.
+
+    uv run --locked self-healing-ci investigate /path/to/checkout \
+        --output /private/directory/investigation.json --native-probe
+
+The model chooses searches, reads, import and symbol lookups, history,
+parent diffs, failure evidence, and isolated pytest diagnostics. It chooses
+when to propose a patch or stop. The report records its stated reasoning,
+selected actions, returned evidence, and independent validation outcomes.
+Use `--actions`, `--seconds` and `--diagnostics` to set hard limits.
+`--fixed-context` runs the earlier strategy on the same local verifier.
+The native probe enables structured dispatch when the server returns an
+acceptable tool call. Typed actions use the same validation and execution
+path and serve as the fallback.
+
+Add `--investigate` to `repair-github`, `publish-github` or `auto-github`
+to use model-directed retrieval within the existing GitHub authorization
+and publication gates. An autonomous queue binds the selected strategy and
+budgets to its profile. Use a fresh state file to switch strategies.
+
 ## M02 evidence and limits
 
 Historical Gemma evidence records two complementary results from the earlier

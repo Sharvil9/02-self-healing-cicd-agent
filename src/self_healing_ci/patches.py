@@ -333,15 +333,36 @@ def _validate_m02_return_scope(original: str, replacement: str) -> None:
     if len(old_values) != len(new_values) or not old_values:
         raise PatchRejected("M02 requires at least one unchanged-position return expression")
     changed = [
-        new
+        (old, new)
         for old, new in zip(old_values, new_values, strict=True)
         if ast.dump(old, include_attributes=False) != ast.dump(new, include_attributes=False)
     ]
     if not changed:
         raise PatchRejected("M02 candidate does not make a semantic return-expression change")
     parameters = _function_parameters(new_tree)
-    if not all(_is_pure_expression(value, parameters) for value in changed):
-        raise PatchRejected("M02 return expression is outside the permitted pure subset")
+    local_names: dict[ast.expr, set[str]] = {}
+    for function in ast.walk(old_tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        external = {
+            name for node in ast.walk(function) if isinstance(node, (ast.Global, ast.Nonlocal))
+            for name in node.names
+        }
+        assigned: set[str] = set()
+        for statement in function.body:
+            if isinstance(statement, ast.Assign):
+                assigned.update(target.id for target in statement.targets
+                                if isinstance(target, ast.Name))
+            elif isinstance(statement, ast.Delete):
+                assigned.clear()
+            elif isinstance(statement, ast.Return) and statement.value is not None:
+                local_names[statement.value] = (assigned - external) & {
+                    node.id for node in ast.walk(statement.value)
+                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+                }
+    for old, new in changed:
+        if not _is_pure_expression(new, parameters | local_names.get(old, set())):
+            raise PatchRejected("M02 return expression is outside the permitted pure subset")
 
 
 def _write_changes(changes: list[tuple[Path, str, str, int]]) -> None:

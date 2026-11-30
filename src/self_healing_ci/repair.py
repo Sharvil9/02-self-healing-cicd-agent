@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import keyword
+import re
 import tempfile
 import time
 from collections.abc import Mapping
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from .ci_logs import pytest_failure_count, pytest_failure_counts, pytest_pass_count
 from .contracts import FailureEvidence, PatchCandidate
+from .investigation import Investigator
 from .isolation import SandboxSpec, ValidationRequest
 from .llama_model import LlamaMalformedResponse
 from .model import ModelError
@@ -50,6 +52,15 @@ PILOT_RETRY_GUIDANCE = (
 )
 # Six 15-second Docker control calls plus the 2-second attach reap.
 VALIDATION_CONTROL_SECONDS = 92
+
+
+def _failure_projection(output: str, sources: Mapping[str, str]) -> str:
+    nodes = re.findall(r"(?m)^FAILED (tests/[\w./-]+\.py(?:::[\w]+){1,3})(?:\s|$)", output)
+    matched = [node for node in nodes if node.split("::", 1)[0] in sources][:12]
+    return json.dumps({
+        "failed_nodes": matched, "failed_count": pytest_failure_count(output),
+        "passed_count": pytest_pass_count(output),
+    })
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,13 +111,15 @@ def repair_repository(
     pilot: PilotRepair | None = None,
     saved_candidate: PatchCandidate | None = None,
     authorized_functions: Mapping[str, frozenset[str]] | None = None,
+    local_pytest: bool = False,
 ) -> dict:
     """Return evidence; never write to the original repository or retry transport failures."""
     replaying = saved_candidate is not None
     if replaying and (
-        ci_failure is None or model is not None or pilot is not None or oracle is not None
+        (ci_failure is None and not local_pytest)
+        or model is not None or pilot is not None or oracle is not None
     ):
-        raise ValueError("saved candidate requires GitHub validation without a model or oracle")
+        raise ValueError("saved candidate requires a pinned pytest recipe and no model or oracle")
     if authorized_functions is not None and (
         ci_failure is None or (model is None and not replaying)
         or pilot is not None or oracle is not None
@@ -121,6 +134,7 @@ def repair_repository(
     if pilot is not None and (ci_failure is not None or pilot.expected_failures <= 0 or not oracle):
         raise ValueError("pilot repair requires a frozen local failure and its independent oracle")
     started = time.monotonic()
+    investigator = model if isinstance(model, Investigator) else None
     run = RepairRun(
         ci_failure.delivery_id if ci_failure else "local-evaluation", budget or RepairBudget()
     )
@@ -142,7 +156,7 @@ def repair_repository(
         json.dumps(report["original_sha256"], sort_keys=True).encode()
     ).hexdigest()
     revision = ci_failure.commit_sha if ci_failure else snapshot_digest
-    commands = (CI_PYTEST if ci_failure or pilot else PYTEST,)
+    commands = (CI_PYTEST if ci_failure or pilot or local_pytest else PYTEST,)
     sentinel = PatchCandidate("baseline (no patch)", (), "capture failure", "controller")
     spec = spec or SandboxSpec(
         wall_timeout_seconds=20,
@@ -156,10 +170,11 @@ def repair_repository(
 
     def validate(snapshot, candidate, selected_commands):
         execution = spec
-        if pilot:
-            remaining = int(time_left() - VALIDATION_CONTROL_SECONDS)
+        if pilot or investigator:
+            left = time_left() if pilot else investigator.deadline - time.monotonic()
+            remaining = int(left - VALIDATION_CONTROL_SECONDS)
             if remaining <= 0:
-                raise RuntimeError("pilot deadline cannot reserve bounded validation and cleanup")
+                raise RuntimeError("repair deadline cannot reserve bounded validation and cleanup")
             execution = replace(
                 spec, wall_timeout_seconds=min(spec.wall_timeout_seconds, remaining)
             )
@@ -179,11 +194,12 @@ def repair_repository(
             local_log = failure.stdout + "\n" + failure.stderr
             reproduced = True
             baseline_test_count = None
-            if ci_failure or pilot:
+            if ci_failure or pilot or local_pytest:
                 counts = pytest_failure_counts(local_log)
                 local_failures = None if counts is None else counts[0]
                 baseline_test_count = None if counts is None else sum(counts)
-                expected = pilot.expected_failures if pilot else expected_failed_count
+                expected = (pilot.expected_failures if pilot else
+                            expected_failed_count if ci_failure else local_failures)
                 reproduced = counts is not None and local_failures == expected
                 if ci_failure:
                     report["ci_baseline_failed_count"] = local_failures
@@ -254,6 +270,26 @@ def repair_repository(
                     "python -m pytest -q",
                     (failure.stdout + failure.stderr)[-16_000:] or "pytest exited 1",
                 )
+            if investigator and not run.is_terminal:
+                def diagnostic(path: str, _remaining: float) -> str:
+                    recipe = (*CI_PYTEST[:-1], CI_PYTEST[-1].replace("'tests']", repr(path) + "]"))
+                    result = validate(baseline, sentinel, (recipe,))
+                    if result.metadata.get("cleanup_confirmed") is not True:
+                        raise RuntimeError("diagnostic cleanup could not be confirmed")
+                    if result.timed_out or result.output_limited:
+                        return "Isolated diagnostic reached its resource limit."
+                    output = result.stdout + "\n" + result.stderr
+                    return _failure_projection(output, sources) if ci_failure else output[-2400:]
+
+                scope = (
+                    json.dumps({path: sorted(names) for path, names in body_functions.items()})
+                    if body_functions else "one existing source return expression"
+                )
+                baseline_evidence = (
+                    ci_failure.log_excerpt + "\n" + _failure_projection(local_log, sources)
+                    if ci_failure else local_log
+                )
+                investigator.prepare(original, baseline_evidence, scope, diagnostic)
             while not run.is_terminal:
                 if run.attempts_used >= run.budget.max_attempts:
                     run.transition(RepairState.EXHAUSTED, "repair attempt budget exhausted")
@@ -339,7 +375,7 @@ def repair_repository(
                     run.transition(RepairState.BLOCKED, "validator resource limit exceeded")
                     break
                 candidate_log = validation.stdout + "\n" + validation.stderr
-                if ci_failure or pilot:
+                if ci_failure or pilot or local_pytest:
                     if validation.passed:
                         passing = pytest_pass_count(candidate_log)
                         if passing is None or passing != baseline_test_count:
@@ -377,6 +413,8 @@ def repair_repository(
                     run.transition(RepairState.TRIAGED, "isolated validation still fails")
                     run.transition(RepairState.EXHAUSTED, "saved candidate did not verify")
                 else:
+                    if investigator:
+                        investigator.record_red_execution(candidate.patch)
                     feedback = (
                         "Previous proposed patch:\n"
                         + candidate.patch
@@ -408,4 +446,9 @@ def repair_repository(
     }
     report["history"] = [asdict(item) for item in run.history]
     report["duration_seconds"] = time.monotonic() - started
+    if investigator:
+        report["investigation"] = {
+            "events": investigator.events, "native": investigator.native,
+            "model_requests": investigator.model_requests,
+        }
     return report

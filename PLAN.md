@@ -1,5 +1,56 @@
 # Engineering plan and verification record
 
+## Version 2.1: model-directed investigation
+
+The `v1-prototype` tag preserves the accepted integrated prototype at
+`700c34b9d699ab1d7cc0bb35dc4921beeb1a84fa`. V1 preselects evidence and
+limits model repair calls. The investigative mode gives K2 the next evidence
+decision and preserves independent policy, isolation, and publication checks.
+Existing fixed-context commands and verified checkpoints remain available.
+
+The local runner compares strategies on a frozen Git checkout and stores
+complete tool evidence in a private report. GitHub repair, publication, and
+the durable worker can opt into the new strategy without changing their
+authorization profiles or metadata-only reports.
+
+The native probe returned a dispatchable call on llama.cpp b12823. In a
+multi-turn run the model selected tree and CI tools, then emitted multiple
+calls in one response. The controller rejected that turn. Typed dispatch
+uses per-action schemas and the same authorization checks. Observed
+repeated reads led to retaining distinct observations across context rolls.
+Wrong proposals returned genuine isolated execution feedback, which can
+trigger bounded medium-effort investigation and prevents resubmitting an
+identical patch.
+
+The frozen local acceptance checkout has 11 Python files and traces a quote
+through account routing, fee policy, credit normalization and settlement.
+The initial prompt supplied neither the affected function nor the repair.
+OrbStack reproduced two failing tests and five passing tests. The source
+checkout remained unchanged through all runs.
+
+| Strategy at 4K | Actual behavior | Controller elapsed |
+| --- | --- | ---: |
+| Model-directed | 11 K2 requests. The model read CI evidence and seven source or test files. The first patch ran and stayed red. After that feedback the model diagnosed the credit sign and supplied the right edit alongside an undo of the discarded patch. The memory guard ended the session before verification. | 222.9 s |
+| Fixed context | Two K2 requests. The first proposal supplied the same sign change. The return-expression policy rejected an existing local name. The second draft contained invalid Python. | 134.6 s |
+| Recorded action replay | Zero K2 requests. The controller omitted only the exact inverse whose restored text already existed. After the local-name admission fix, the unchanged model-authored sign change passed all seven tests in OrbStack. | Under 2 s |
+
+The return-expression fix preserves preexisting operands that are read from
+an earlier simple assignment in the same function. New names and global or
+nonlocal declarations remain outside that extension. An initial 8K attempt
+also reached the host memory guard. Observed K2 RSS was approximately
+9.3–10.2 GiB on the 4K runs. The runtime was reaped after interruption.
+The reports retain native and typed actions, returned evidence, model notes,
+the execution failure, and exact candidate replay outside the public tree.
+
+Cross-module retrieval and execution-informed diagnosis were demonstrated.
+An uninterrupted model-directed green run remains unverified. The fixed
+path was faster on this small case and generated the same repair. The next
+evaluation should exercise a fresh case under the updated revision-base
+contract and measure whether compact evidence reduces repeated reads.
+Direct checks exercised the fixture's real parent diff and an isolated
+test-file diagnostic using a controlled action. The suite passed 491 tests
+with live OrbStack probes. Ruff and the wheel and source builds passed.
+
 ## Milestone 01: foundation
 
 Status: complete at commit `9d8b403`.

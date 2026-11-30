@@ -55,6 +55,34 @@ def _contents(root: Path) -> dict[str, bytes]:
     }
 
 
+def test_repair_can_retain_an_existing_local_operand(snapshot):
+    old = "def quote(value):\n    adjustment = normalized(value)\n    return value + adjustment\n"
+    new = old.replace("value + adjustment", "value - adjustment")
+    (snapshot / "src/app.py").write_text(old)
+    before = _contents(snapshot)
+    apply_repair_candidate(snapshot, _candidate(_diff(old, new)))
+    assert _contents(snapshot) == {**before, "src/app.py": new.encode()}
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("def f(x):\n    y = x\n    return x\n", "def f(x):\n    y = x\n    return y\n"),
+        ("def f(x):\n    return x + y\n", "def f(x):\n    return x - y\n"),
+        (
+            "def f(x):\n    global y\n    y = x\n    return x + y\n",
+            "def f(x):\n    global y\n    y = x\n    return x - y\n",
+        ),
+    ],
+)
+def test_return_scope_does_not_add_local_or_enable_global_names(snapshot, old, new):
+    (snapshot / "src/app.py").write_text(old)
+    before = _contents(snapshot)
+    with pytest.raises(PatchRejected, match="pure subset"):
+        apply_repair_candidate(snapshot, _candidate(_diff(old, new)))
+    assert _contents(snapshot) == before
+
+
 @pytest.mark.parametrize(("comparison", "identity"), [("==", "is"), ("!=", "is not")])
 def test_admits_identity_check_in_an_authorized_function_body(snapshot, comparison, identity):
     old = f"def is_configured(value):\n    return value {comparison} None\n"

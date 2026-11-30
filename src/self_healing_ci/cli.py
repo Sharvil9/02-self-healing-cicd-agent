@@ -24,6 +24,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="maximum duration for the controlled fixture command",
     )
     subparsers.add_parser("freeze-evaluation", help="freeze controlled M02 evaluation inputs once")
+    inspect = subparsers.add_parser(
+        "investigate", help="investigate an authorized local Python checkout and verify a repair"
+    )
+    inspect.add_argument("repository", type=Path)
+    inspect.add_argument("--output", type=Path, required=True)
+    inspect.add_argument("--llama-server", type=Path, default=DEFAULT_SERVER)
+    inspect.add_argument("--model-file", type=Path, default=DEFAULT_MODEL_FILE)
+    inspect.add_argument("--context-tokens", type=int, choices=K2_CONTEXTS, default=K2_CONTEXT)
+    inspect.add_argument("--actions", type=int, default=16)
+    inspect.add_argument("--seconds", type=int, default=900)
+    inspect.add_argument("--diagnostics", type=int, default=2)
+    inspect.add_argument("--native-probe", action="store_true")
+    inspect.add_argument("--fixed-context", action="store_true")
     evaluation = subparsers.add_parser(
         "evaluate", help="run a historical Ollama-contract evaluation with an explicit model"
     )
@@ -94,8 +107,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--allow-function", action="append", default=[], metavar="PATH:NAME",
             help="authorize edits in an existing top-level Python function body",
         )
+        command.add_argument(
+            "--investigate", action="store_true", help="enable model-selected tools",
+        )
+        command.add_argument("--investigation-actions", type=int, default=16)
+        command.add_argument("--investigation-seconds", type=int, default=900)
 
     args = parser.parse_args(argv)
+    investigation = None
+    if getattr(args, "investigate", False):
+        from .investigation import InvestigationLimits
+
+        try:
+            investigation = InvestigationLimits(
+                args.investigation_actions, args.investigation_seconds,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+    if args.command == "investigate":
+        from .investigation_runner import run_investigation
+
+        return run_investigation(
+            args.repository, args.output, args.llama_server, args.model_file,
+            actions=args.actions, seconds=args.seconds, diagnostics=args.diagnostics,
+            native_probe=args.native_probe, fixed_context=args.fixed_context,
+            context=args.context_tokens,
+        )
     if args.command in {"repair-github", "publish-github"}:
         from .github_intake import repair_github
 
@@ -111,6 +148,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             expected_attempt=getattr(args, "expected_attempt", None),
             expected_run_head=getattr(args, "expected_run_head", None),
             base_branch=getattr(args, "base_branch", None),
+            investigation=investigation,
         )
     if args.command == "auto-github":
         from .github_auto import auto_github
@@ -121,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             step_name=args.step_name, base_branch=args.base_branch,
             state=args.state_file, scans=args.scans, poll_seconds=args.poll_seconds,
             max_jobs=args.max_jobs, allow_functions=args.allow_function,
+            investigation=investigation,
         )
     if args.command == "watch-github":
         from .github_watch import watch_github

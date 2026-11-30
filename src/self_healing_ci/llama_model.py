@@ -300,6 +300,14 @@ class LlamaCppBackend:
     def _complete(
         self, request_json: str, sources: dict[str, str], timeout: float
     ) -> ModelResponse:
+        raw, elapsed = self.request(request_json, timeout)
+        return parse_llama_response(
+            raw, sources=sources, request_json=request_json,
+            duration_seconds=elapsed, body_edits=self.body_edits, model=self.model,
+        )
+
+    def request(self, request_json: str, timeout: float) -> tuple[str, float]:
+        """Use the same bounded, credential-separated transport for tool decisions."""
         response_limit = _RESPONSE_LIMITS[self.model]
         worker_input = json.dumps({
             "port": self.port,
@@ -351,9 +359,4 @@ class LlamaCppBackend:
             raise LlamaMalformedResponse(
                 "local inference response is not UTF-8", request_json=request_json
             ) from error
-        return parse_llama_response(
-            raw, sources=sources, request_json=request_json,
-            duration_seconds=time.monotonic() - started,
-            body_edits=self.body_edits,
-            model=self.model,
-        )
+        return raw, time.monotonic() - started

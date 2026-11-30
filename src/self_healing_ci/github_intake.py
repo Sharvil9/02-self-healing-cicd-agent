@@ -7,6 +7,7 @@ import json
 import keyword
 import os
 import tempfile
+import time
 from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 from .ci_logs import pytest_pass_count
 from .github_gateway import GitHubActionsGateway, GitHubProfile, _positive_id, _sha
 from .github_http import GitHubError, GitHubHTTP
+from .investigation import InvestigationLimits, Investigator
 from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2_CONTEXT, K2RepairSession
 from .llama_model import K2_MODEL
 from .patches import PatchRejected, _validate_source_path
@@ -136,6 +138,7 @@ def _run(
     save_candidate: Path | None, resume_candidate: Path | None,
     functions: dict[str, frozenset[str]], queued_identity: tuple[int, str] | None,
     base_branch: str | None, workflow_id: int | None,
+    investigation: InvestigationLimits | None,
 ) -> None:
     # Validate operator authorization before the controller contacts GitHub or starts K2.
     if repository != profile.repository or not 0 < run_id < 2**63:
@@ -177,10 +180,24 @@ def _run(
     with ExitStack() as resources:
         model = None
         if saved is None:
-            model = K2RepairSession(
+            session = K2RepairSession(
                 resources, server, artifact, context, function_body=bool(functions),
             )
-            runtime = result["model_runtime"] = model.metadata
+            runtime = result["model_runtime"] = session.metadata
+            model = session
+            if investigation is not None:
+                def history(path):
+                    if model.deadline - time.monotonic() < 16:
+                        return {"available": False, "reason": "history deadline"}
+                    http = GitHubHTTP.from_environment(profile.repository_id)
+                    http._deadline = min(http._deadline, model.deadline)
+                    try:
+                        gateway = GitHubActionsGateway(http, profile)
+                        return gateway.investigation_history(failure, path)
+                    except GitHubError:
+                        return {"available": False}
+
+                model = Investigator(session, investigation, history=history)
         temporary = resources.enter_context(
             tempfile.TemporaryDirectory(prefix="self-healing-ci-github-")
         )
@@ -188,7 +205,7 @@ def _run(
         write_snapshot(failure.files, snapshot)
         options = {
             "image": VALIDATOR_IMAGE,
-            "budget": RepairBudget(2, 2, 8),
+            "budget": RepairBudget(3, 3, 14) if investigation else RepairBudget(2, 2, 8),
             "ci_failure": failure.evidence,
             "expected_failed_count": failure.metadata["pytest_failed_count"],
         }
@@ -199,6 +216,11 @@ def _run(
             result["scope"] = "authorized_function_bodies"
         repair = repair_repository(snapshot, model, **options)
     result.update(_repair_summary(repair))
+    if "investigation" in repair:
+        result["investigation"] = [
+            {"action": event.get("action"), "elapsed_seconds": event["elapsed_seconds"]}
+            for event in repair["investigation"]["events"]
+        ]
     if expected_head is not None and result["outcome"] == "verified":
         from .contracts import PatchCandidate
         from .github_publish import eligible_candidate, publish_verified
@@ -245,6 +267,7 @@ def repair_github(
     expected_run_head: str | None = None,
     base_branch: str | None = None,
     expected_workflow_id: int | None = None,
+    investigation: InvestigationLimits | None = None,
 ) -> int:
     """Repair one CI failure and publish only on explicit commit-bound opt-in."""
     milestone = "M04" if expected_head is not None else "M05" if allow_functions else "M03"
@@ -272,6 +295,8 @@ def repair_github(
                 or (save_candidate is not None and resume_candidate is not None)
             ):
                 raise GitHubError("a single candidate checkpoint requires explicit publication")
+            if investigation is not None and resume_candidate is not None:
+                raise GitHubError("saved candidate replay runs without investigation")
             queued_identity = None
             if expected_attempt is not None or expected_run_head is not None:
                 if not _positive_id(expected_attempt):
@@ -284,7 +309,7 @@ def repair_github(
             _run(
                 repository, run_id, profile, result, server, artifact, context, expected_head,
                 save_candidate, resume_candidate, _authorized_functions(allow_functions),
-                queued_identity, base_branch, expected_workflow_id,
+                queued_identity, base_branch, expected_workflow_id, investigation,
             )
         except GitHubError as error:
             # Transport and gateway exceptions are fixed diagnostics without response content.

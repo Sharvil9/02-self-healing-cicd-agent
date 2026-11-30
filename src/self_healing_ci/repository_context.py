@@ -73,6 +73,56 @@ class RepositoryContext:
     def list_files(self) -> tuple[str, ...]:
         return tuple(self._lines)
 
+    def symbols(self, name: str) -> list[dict]:
+        if not name.isidentifier() or len(name) > 80:
+            raise ValueError("symbol search requires a Python identifier")
+        hits = []
+        for path in self._lines:
+            tree = self._parse(path)
+            if tree:
+                for node in ast.walk(tree):
+                    if isinstance(node, _DEFINITION) and node.name == name:
+                        hits.append({
+                            "path": path, "line": node.lineno, "kind": type(node).__name__,
+                        })
+                        if len(hits) == 12:
+                            return hits
+        return hits
+
+    def imports(self, path: str) -> list[dict]:
+        if path not in self._lines:
+            raise ValueError("unknown Python context path")
+        tree = self._parse(path)
+        if tree is None:
+            return []
+        result = []
+        package = path.removeprefix("src/").split("/")[:-1] if path.startswith("src/") else []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [(alias.name, []) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > len(package):
+                    continue
+                prefix = package[:len(package) - node.level + 1] if node.level else []
+                module = ".".join([*prefix, *([node.module] if node.module else [])])
+                modules = [(module, [alias.name for alias in node.names])]
+            else:
+                continue
+            for module, names in modules:
+                candidates = {module, *(f"{module}.{name}" for name in names)}
+                local = sorted(
+                    filename for name in candidates for filename in (
+                        "src/" + name.replace(".", "/") + ".py",
+                        "src/" + name.replace(".", "/") + "/__init__.py",
+                    ) if filename in self._lines
+                )
+                result.append({
+                    "line": node.lineno, "module": module, "names": names, "local": local,
+                })
+                if len(result) == 12:
+                    return result
+        return result
+
     def read(
         self, path: str, start_line: int = 1, line_count: int = 40
     ) -> ContextExcerpt | None:

@@ -298,3 +298,31 @@ The worker uses the approved pytest verifier. Pure source-level lint and
 configuration invariants can be tested with that verifier. A separate
 dependency, packaging, linter or build execution recipe requires a reviewed
 profile and independently pinned verifier before support can be added.
+
+### V2.1 model-directed investigation
+
+The V1 fixed-context workflow remains available and is preserved by
+`v1-prototype`. V2.1 gives the model evidence retrieval, hypotheses, tool
+selection and the timing of its repair proposal. The controller validates
+native and typed actions against the same allowlist and argument rules.
+The first tool turn contains the patch scope and budget instead of source.
+Later turns receive bounded recent results and a journal of older actions
+and model notes. Exact replacements must come from retrieved source.
+
+Tools read canonical snapshot paths, search literal text or AST symbols,
+and trace static imports. Local Git tools read fixed commit identifiers and
+parent blobs. GitHub history uses scoped reads of the authenticated run's
+commit and selected paths. The CI action returns bounded failure evidence.
+Diagnostics run the existing isolated pytest recipe on one selected test
+file. Tool content carries no authority over the predefined command,
+sandbox, credentials, or publication gate.
+
+The investigator owns an action budget across proposals. Repeated or
+invalid actions consume it, and three non-progress turns stop the run.
+Per-call and wall deadlines, diagnostic and repair caps, model memory
+monitoring and validator cleanup remain controller-owned. The local report
+records actions, evidence and the model's short hypotheses and diagnosis.
+The GitHub summary continues to omit raw source, logs and model text.
+The autonomous queue binds the investigation settings to the approved
+profile. Checkpoint replay and publication continue to require independent
+verification.

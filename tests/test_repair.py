@@ -362,10 +362,10 @@ def test_saved_candidate_does_not_retry_failures(repo, saved_candidate, mode, ex
     assert report["inference"] == []
 
 
-def test_saved_candidate_requires_github_mode_without_alternatives(repo, saved_candidate):
-    with pytest.raises(ValueError, match="requires GitHub validation"):
+def test_saved_candidate_requires_pinned_pytest_without_alternatives(repo, saved_candidate):
+    with pytest.raises(ValueError, match="requires a pinned pytest recipe"):
         repair_repository(repo, None, saved_candidate=saved_candidate)
-    with pytest.raises(ValueError, match="requires GitHub validation"):
+    with pytest.raises(ValueError, match="requires a pinned pytest recipe"):
         repair_repository(
             repo, SimulatedModel(), ci_failure=CI_FAILURE, expected_failed_count=1,
             saved_candidate=saved_candidate,
