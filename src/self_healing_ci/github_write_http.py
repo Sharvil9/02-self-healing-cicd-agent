@@ -16,6 +16,7 @@ from .policy import PatchSafetyPolicy
 _WRITE_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 _REPAIR_BRANCH = re.compile(r"codex/repair-([1-9][0-9]{0,18})-[0-9a-f]{12}")
 _PULL_PAGE_SIZE = 2
+_MAX_TREE_DELTA_BYTES = 500_000
 
 
 def _check_repair_branch(branch: str) -> None:
@@ -66,16 +67,19 @@ def _check_text(text: str, limit: int, *, multiline: bool = False) -> None:
         raise GitHubError("invalid or oversized GitHub publication text")
 
 
-def _tree_entry(path: str, content: bytes) -> dict[str, str]:
+def _tree_entry(path: str, content: bytes | None, *, workspace: bool) -> dict[str, str | None]:
     if not isinstance(path, str) or len(path) > 220:
         raise GitHubError("publication requires an authorized Python source path")
     try:
         _validate_source_path(path)
     except PatchRejected:
         raise GitHubError("publication requires an authorized Python source path") from None
+    if workspace and content is None:
+        return {"path": path, "mode": "100644", "type": "blob", "sha": None}
     if (
-        type(content) is not bytes or not 0 < len(content) <= MAX_FILE_BYTES
-        or b"\0" in content or b"\r" in content or not content.endswith(b"\n")
+        type(content) is not bytes or len(content) > MAX_FILE_BYTES
+        or (not workspace and not content)
+        or b"\0" in content or b"\r" in content or (content and not content.endswith(b"\n"))
     ):
         raise GitHubError("publication requires bounded LF Python source bytes")
     try:
@@ -141,13 +145,26 @@ class GitHubWriteHTTP:
             raise GitHubError("GitHub tree does not match the requested SHA")
         return result
 
-    def create_tree(self, base_tree: str, files: Mapping[str, bytes]) -> str:
+    def create_tree(
+        self, base_tree: str, files: Mapping[str, bytes | None], *,
+        workspace_limit: int | None = None,
+    ) -> str:
+        if workspace_limit is not None and (
+            type(workspace_limit) is not int or not 1 <= workspace_limit <= 100
+        ):
+            raise GitHubError("publication has an invalid workspace file budget")
+        limit = workspace_limit or PatchSafetyPolicy().max_changed_files
         if (
             not isinstance(files, Mapping)
-            or not 1 <= len(files) <= PatchSafetyPolicy().max_changed_files
+            or not 1 <= len(files) <= limit
+            or sum(len(content) for content in files.values() if type(content) is bytes)
+            > _MAX_TREE_DELTA_BYTES
         ):
             raise GitHubError("publication requires a bounded set of Python source files")
-        entries = [_tree_entry(path, content) for path, content in files.items()]
+        entries = [
+            _tree_entry(path, content, workspace=workspace_limit is not None)
+            for path, content in files.items()
+        ]
         entries.sort(key=lambda entry: entry["path"])
         result = self._post("/git/trees", {
             "base_tree": _sha(base_tree),

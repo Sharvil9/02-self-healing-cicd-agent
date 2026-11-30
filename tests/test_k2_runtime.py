@@ -86,6 +86,24 @@ def test_memory_guard_cancels_owned_process_before_use(installed, monkeypatch):
     assert session.metadata["interruption"] == "memory_pressure"
 
 
+def test_workspace_profile_bounds_cache_and_retains_the_pressure_monitor(installed):
+    server, artifact, _, launch, _ = installed
+    with ExitStack() as resources:
+        session = runtime.K2RepairSession(
+            resources, server, artifact, context=4096, workspace_profile=True,
+        )
+        session._start()
+        args = launch.call_args.args[0]
+        for option, value in {
+            "--device": "none", "--gpu-layers": "0", "--cache-ram": "0",
+            "--ctx-checkpoints": "0", "--ubatch-size": "32",
+        }.items():
+            assert args[args.index(option) + 1] == value
+        assert session.monitor.is_alive()
+    assert session.metadata["reaped"] is True
+    assert sum(session.metadata["memory_pressure_samples"].values()) >= 1
+
+
 @pytest.mark.parametrize("context", [4096, 16384])
 def test_verified_context_override_is_used(installed, context):
     server, artifact, _, launch, _ = installed

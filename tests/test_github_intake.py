@@ -59,6 +59,39 @@ def test_authorization_and_output_are_checked_before_network(monkeypatch, tmp_pa
     authorize.assert_not_called()
 
 
+def test_workspace_oracle_scope_cannot_drift_before_inference_or_write(monkeypatch, tmp_path):
+    from self_healing_ci import github_write_http, workspace_runner
+    from self_healing_ci.candidate_workspace import WorkspacePolicy
+    from self_healing_ci.engineering_session import EngineeringLimits, WorkspaceOptions
+
+    monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY", "example/sample")
+    monkeypatch.setenv("GITHUB_APP_ALLOWED_REPOSITORY_ID", "17")
+    head = "b" * 40
+    evidence = FailureEvidence("run-101", "example/sample", head, 101, "pytest", "1 failed")
+    metadata = dict.fromkeys(github_intake._PROVENANCE_FIELDS, 0)
+    gateway = Mock()
+    gateway.retrieve_workflow_failure.return_value = GitHubFailure(evidence, {}, metadata)
+    monkeypatch.setattr(github_intake, "GitHubActionsGateway", Mock(return_value=gateway))
+    monkeypatch.setattr(github_intake.GitHubHTTP, "from_environment", Mock())
+    monkeypatch.setattr(workspace_runner, "engineering_oracle",
+                        Mock(return_value=(Mock(), "f" * 64)))
+    start, write = Mock(), Mock()
+    monkeypatch.setattr(github_intake, "K2RepairSession", start)
+    monkeypatch.setattr(github_write_http.GitHubWriteHTTP, "from_environment", write)
+    options = WorkspaceOptions(
+        WorkspacePolicy(), EngineeringLimits(), tmp_path / "private.json", "a" * 64,
+    )
+    output = tmp_path / "result.json"
+    assert github_intake.repair_github(
+        "example/sample", 101, workflow_path=".github/workflows/ci.yml", workflow_sha256="b" * 64,
+        job_name="pytest", step_name="Run pytest", output=output,
+        expected_head=head, workspace=options,
+    ) == 2
+    assert "oracle differs" in json.loads(output.read_text())["reason"]
+    start.assert_not_called()
+    write.assert_not_called()
+
+
 @pytest.mark.parametrize("conflict", ["branch", "head", "workflow"])
 def test_automatic_stale_selection_stops_before_constructing_k2(monkeypatch, tmp_path, conflict):
     from self_healing_ci import github_write_http

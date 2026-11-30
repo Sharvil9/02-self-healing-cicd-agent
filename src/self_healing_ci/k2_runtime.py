@@ -58,6 +58,7 @@ class K2RepairSession:
         self, resources: ExitStack, server: Path, artifact: Path, context: int = K2_CONTEXT,
         *,
         function_body: bool = False,
+        workspace_profile: bool = False,
     ) -> None:
         if type(context) is not int or context not in K2_CONTEXTS:
             raise ValueError("M03 requires a previously verified K2 context")
@@ -66,6 +67,7 @@ class K2RepairSession:
         self.artifact = artifact
         self.context = context
         self.function_body = function_body
+        self.workspace_profile = workspace_profile
         self.process: subprocess.Popen | None = None
         self.monitor: threading.Thread | None = None
         self.metadata: dict = {"context_tokens": context, "requests": []}
@@ -99,16 +101,24 @@ class K2RepairSession:
             key_file = directory / "session-key"
             key_file.touch(mode=0o600, exist_ok=False)
             key_file.write_text(self.key + "\n", encoding="ascii")
+            workspace_options = (
+                ["--device", "none", "--no-kv-offload", "--no-repack",
+                 "--cache-ram", "0", "--ctx-checkpoints", "0"]
+                if self.workspace_profile else []
+            )
             self.process = subprocess.Popen(
                 [
                     str(server), "--model", str(artifact), "--alias", self.model,
                     "--host", "127.0.0.1", "--port", str(self.port), "--offline", "--no-webui",
                     "--api-key-file", str(key_file), "--jinja", "--parallel", "1",
-                    "--ctx-size", str(self.context), "--gpu-layers", "all", "--fit", "off",
-                    "--batch-size", "512", "--ubatch-size", "64", "--no-warmup",
+                    "--ctx-size", str(self.context),
+                    "--gpu-layers", "0" if self.workspace_profile else "all", "--fit", "off",
+                    "--batch-size", "128" if self.workspace_profile else "512",
+                    "--ubatch-size", "32" if self.workspace_profile else "64", "--no-warmup",
                     "--no-context-shift", "--flash-attn", "on", "--cache-type-k", "f16",
                     "--cache-type-v", "f16", "--reasoning-format", "deepseek",
-                    "--reasoning-budget", "1024",
+                    "--reasoning-budget", "256" if self.workspace_profile else "1024",
+                    *workspace_options,
                 ],
                 env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -116,6 +126,12 @@ class K2RepairSession:
         except (OSError, subprocess.SubprocessError, ValueError):
             raise LlamaInfrastructureError("M03 could not initialize the pinned local K2") from None
         self.metadata.update(runtime_build=LLAMA_BUILD, artifact_sha256=K2_SHA256, reaped=False)
+        if self.workspace_profile:
+            self.metadata.update(
+                prompt_cache_mib=0, context_checkpoints=0, reasoning_budget=256,
+                batch_size=128, microbatch_size=32, offloaded_layers=0,
+                memory_pressure_samples={"normal": 0, "warning": 0, "critical": 0},
+            )
         self.resources.callback(self._close)
         self.monitor = threading.Thread(target=self._watch, daemon=True)
         self.monitor.start()
@@ -137,6 +153,9 @@ class K2RepairSession:
                 self.interruption = "memory_sampling_failed"
                 break
             warnings = warnings + 1 if level >= 2 else 0
+            if self.workspace_profile:
+                pressure = {1: "normal", 2: "warning", 4: "critical"}[level]
+                self.metadata["memory_pressure_samples"][pressure] += 1
             if level >= 4 or warnings >= 3:
                 self.interruption = "memory_pressure"
                 break

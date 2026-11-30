@@ -202,6 +202,33 @@ def test_create_tree_sends_multiple_exact_blobs_in_one_request(client):
     }
 
 
+def test_workspace_tree_transmits_additions_and_exact_deletion_entries(client):
+    writer, request = client
+    request.return_value = response(201, {"sha": TREE})
+    files = {
+        "src/stale.py": None, "src/empty.py": b"", "src/a.py": b"class A: ...\n",
+        "src/b.py": b"from a import A\n",
+    }
+    assert writer.create_tree(PARENT, files, workspace_limit=4) == TREE
+    entries = {
+        entry["path"]: entry for entry in json.loads(request.call_args.kwargs["body"])["tree"]
+    }
+    assert entries["src/stale.py"] == {
+        "path": "src/stale.py", "mode": "100644", "type": "blob", "sha": None,
+    }
+    assert entries["src/empty.py"]["content"] == ""
+    assert entries["src/b.py"]["content"] == "from a import A\n"
+
+
+def test_workspace_tree_still_blocks_protected_files_and_limits(client):
+    writer, request = client
+    with pytest.raises(GitHubError):
+        writer.create_tree(PARENT, {"tests/test_stale.py": None}, workspace_limit=20)
+    with pytest.raises(GitHubError):
+        writer.create_tree(PARENT, {"src/a.py": b"", "src/b.py": None}, workspace_limit=1)
+    request.assert_not_called()
+
+
 def test_unexpected_responses_fail_closed_and_keep_diagnostics_safe(client):
     writer, request = client
     request.side_effect = [

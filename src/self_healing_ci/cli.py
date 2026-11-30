@@ -37,6 +37,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     inspect.add_argument("--diagnostics", type=int, default=2)
     inspect.add_argument("--native-probe", action="store_true")
     inspect.add_argument("--fixed-context", action="store_true")
+    engineer = subparsers.add_parser(
+        "engineer", help="run a model-directed, isolated revisioned workspace",
+    )
+    engineer.add_argument("repository", type=Path)
+    engineer.add_argument("--output", type=Path, required=True)
+    engineer.add_argument("--oracle", type=Path)
+    engineer.add_argument("--llama-server", type=Path, default=DEFAULT_SERVER)
+    engineer.add_argument("--model-file", type=Path, default=DEFAULT_MODEL_FILE)
     evaluation = subparsers.add_parser(
         "evaluate", help="run a historical Ollama-contract evaluation with an explicit model"
     )
@@ -112,8 +120,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         command.add_argument("--investigation-actions", type=int, default=16)
         command.add_argument("--investigation-seconds", type=int, default=900)
+    for command in (engineer, github, publish, auto):
+        command.add_argument("--write-root", action="append", default=[], metavar="SRC_PREFIX/")
+        command.add_argument("--allow-create", action="store_true")
+        command.add_argument("--allow-delete", action="store_true")
+        command.add_argument("--max-changed", type=int, default=12)
+        command.add_argument("--turns", type=int, default=18)
+        command.add_argument("--seconds", type=int, default=900)
+    for command in (github, publish, auto):
+        command.add_argument("--workspace-oracle", type=Path, help="private verification oracle")
 
     args = parser.parse_args(argv)
+    if args.command == "engineer":
+        from .workspace_runner import run_workspace
+
+        if not args.write_root:
+            parser.error("engineer requires an explicit --write-root")
+        return run_workspace(
+            args.repository, args.output, args.llama_server, args.model_file,
+            oracle_path=args.oracle, roots=tuple(args.write_root), allow_create=args.allow_create,
+            allow_delete=args.allow_delete, max_changed=args.max_changed,
+            turns=args.turns, seconds=args.seconds,
+        )
+    workspace = None
+    if args.command in {"repair-github", "publish-github", "auto-github"}:
+        if args.write_root:
+            from .candidate_workspace import WorkspacePolicy
+            from .engineering_session import EngineeringLimits, WorkspaceOptions
+            from .workspace_runner import engineering_oracle
+
+            try:
+                policy = WorkspacePolicy(
+                    tuple(args.write_root), args.allow_create, args.allow_delete,
+                    args.max_changed,
+                )
+                limits = EngineeringLimits(turns=args.turns, seconds=args.seconds)
+                oracle_hash = (
+                    engineering_oracle("workspace-profile", args.workspace_oracle)[1]
+                    if args.workspace_oracle is not None else None
+                )
+                workspace = WorkspaceOptions(policy, limits, args.workspace_oracle, oracle_hash)
+            except (OSError, RuntimeError, ValueError) as error:
+                parser.error(str(error))
+            if args.command in {"publish-github", "auto-github"} and not workspace.oracle_sha256:
+                parser.error("workspace publication requires a private --workspace-oracle")
+        elif args.allow_create or args.allow_delete or args.workspace_oracle is not None:
+            parser.error("workspace permissions require --write-root")
     investigation = None
     if getattr(args, "investigate", False):
         from .investigation import InvestigationLimits
@@ -149,6 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             expected_run_head=getattr(args, "expected_run_head", None),
             base_branch=getattr(args, "base_branch", None),
             investigation=investigation,
+            workspace=workspace,
         )
     if args.command == "auto-github":
         from .github_auto import auto_github
@@ -160,6 +213,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             state=args.state_file, scans=args.scans, poll_seconds=args.poll_seconds,
             max_jobs=args.max_jobs, allow_functions=args.allow_function,
             investigation=investigation,
+            workspace=workspace,
         )
     if args.command == "watch-github":
         from .github_watch import watch_github

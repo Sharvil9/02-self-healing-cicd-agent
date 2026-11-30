@@ -326,3 +326,43 @@ The GitHub summary continues to omit raw source, logs and model text.
 The autonomous queue binds the investigation settings to the approved
 profile. Checkpoint replay and publication continue to require independent
 verification.
+
+### V2.2 revisioned engineering workspace
+
+The immutable authorized snapshot is revision zero. Each successful edit
+transaction or revert creates a new numbered candidate revision. An edit
+must name the revision it observed. Each transaction validates its exact
+replacement fragments, deletion digests and path inventory before committing.
+Reads, diffs, test-file diagnostics and full verification use the current
+revision. A complete typed batch is validated before dispatch. An edit
+transaction within it is atomic. A rejected edit stops dependent actions
+in the batch.
+
+The policy authorizes canonical Python source prefixes and explicit
+creation and deletion permissions. Resource bounds cover changed files,
+total bytes, revisions, turns, actions and isolated executions. In this
+mode the controller permits imports, classes, helpers and coordinated
+changes across approved source files. Protected tests, workflow files,
+configuration and Git metadata remain immutable.
+
+Retained excerpts are read from the current revision before each model
+turn. The prompt also carries bounded failure evidence, recent tool
+observations and hypotheses. The controller uses typed batch dispatch.
+The local workspace uses the established 4K K2 context. Cache and runtime
+settings are fixed for the workspace profile, with existing health,
+memory-pressure and termination guards still active.
+
+Full protected tests must pass with the original test count. The private
+behavioral oracle runs in its own isolated container. Its expected
+results stay in the controller and are compared with bounded observed
+values. The oracle program and results are withheld from model context.
+The check verifies its declared behavioral cases. Candidate code still
+executes in the Python interpreter used by the harness.
+
+Opt-in GitHub publication and the durable queue reuse the existing
+approved-run, fresh-base, repair-ref, PR and duplicate checks. Broader
+publication requires a separately approved oracle with exact digest
+matching. The verified checkpoint binds the original snapshot, changed
+inventory and bytes, workspace policy, and oracle digest. Recovery
+revalidates protected tests and the oracle against reconstructed bytes
+before any write. Active revisions are session-scoped.

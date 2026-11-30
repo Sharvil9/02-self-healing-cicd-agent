@@ -8,11 +8,14 @@ from dataclasses import replace
 
 import pytest
 
+from self_healing_ci.candidate_workspace import WorkspacePolicy
 from self_healing_ci.contracts import PatchCandidate
 from self_healing_ci.github_checkpoint import (
     check_checkpoint_destination,
     load_checkpoint,
+    load_workspace_checkpoint,
     save_checkpoint,
+    save_workspace_checkpoint,
 )
 from self_healing_ci.github_http import GitHubError
 from self_healing_ci.llama_model import K2_MODEL
@@ -54,6 +57,7 @@ BODY_EDIT = replace(
 )
 BODY_SCOPE = {EDIT.changed_paths[0]: frozenset({"message"}), SECOND_PATH: frozenset({"value"})}
 BODY_DIGESTS = {EDIT.changed_paths[0]: CANDIDATE_SHA, SECOND_PATH: "1" * 64}
+ORACLE_SHA = "a" * 64
 
 
 @pytest.fixture
@@ -201,5 +205,61 @@ def test_body_checkpoint_rejects_changed_paths_outside_scope(path):
         save_checkpoint(
             path, PROVENANCE, BODY_EDIT, BODY_DIGESTS, VALIDATION,
             authorized_functions={EDIT.changed_paths[0]: BODY_SCOPE[EDIT.changed_paths[0]]},
+        )
+    assert not path.exists()
+
+
+def test_workspace_checkpoint_binds_original_scope_and_inventory(path):
+    original = {"src/old.py": b"OLD = 1\n", "tests/test_sample.py": b"# protected\n"}
+    files = {"src/new.py": "MESSAGE = 'démarré'\n".encode(),
+             "src/empty.py": b"", "tests/test_sample.py": original["tests/test_sample.py"]}
+    policy = WorkspacePolicy(allow_create=True, allow_delete=True)
+    save_workspace_checkpoint(
+        path, PROVENANCE, original, files, VALIDATION,
+        workspace_policy=policy, oracle_sha256=ORACLE_SHA,
+    )
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    value = json.loads(path.read_bytes())
+    assert value["schema"] == 3
+    assert value["delta"] == {
+        "src/new.py": "MESSAGE = 'démarré'\n", "src/empty.py": "", "src/old.py": None,
+    }
+    loaded = load_workspace_checkpoint(
+        path, PROVENANCE, original, workspace_policy=policy, oracle_sha256=ORACLE_SHA,
+    )
+    assert loaded.files == files
+    assert loaded.delta_sha256 == value["delta_sha256"]
+    assert loaded.provenance == PROVENANCE
+    assert loaded.oracle_sha256 == ORACLE_SHA
+    with pytest.raises(GitHubError, match="approved run or scope"):
+        load_workspace_checkpoint(
+            path, PROVENANCE, original, workspace_policy=replace(policy, allow_create=False),
+            oracle_sha256=ORACLE_SHA,
+        )
+    with pytest.raises(GitHubError, match="approved run or scope"):
+        load_workspace_checkpoint(
+            path, PROVENANCE, {**original, "src/old.py": b"OLD = 2\n"}, workspace_policy=policy,
+            oracle_sha256=ORACLE_SHA,
+        )
+    with pytest.raises(GitHubError, match="approved run or scope"):
+        load_workspace_checkpoint(
+            path, PROVENANCE, original, workspace_policy=policy, oracle_sha256="b" * 64,
+        )
+    value["delta"]["src/new.py"] = "MESSAGE = 'modified'\n"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(GitHubError, match="digest differs"):
+        load_workspace_checkpoint(
+            path, PROVENANCE, original, workspace_policy=policy, oracle_sha256=ORACLE_SHA,
+        )
+
+
+def test_workspace_checkpoint_rejects_protected_test_edit(path):
+    original = {"src/a.py": b"A = 1\n", "tests/test_sample.py": b"# protected\n"}
+    with pytest.raises(GitHubError, match="workspace scope"):
+        save_workspace_checkpoint(
+            path, PROVENANCE, original, {**original, "tests/test_sample.py": b""},
+            VALIDATION, workspace_policy=WorkspacePolicy(allow_create=True, allow_delete=True),
+            oracle_sha256=ORACLE_SHA,
         )
     assert not path.exists()

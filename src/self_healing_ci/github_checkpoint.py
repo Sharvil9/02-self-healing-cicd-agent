@@ -10,8 +10,9 @@ import secrets
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .contracts import PatchCandidate
 from .github_gateway import (
@@ -28,8 +29,13 @@ from .github_http import GitHubError, _decode_json
 from .llama_model import K2_MODEL
 from .patches import PatchRejected, _validate_source_path, candidate_paths
 from .policy import PatchSafetyPolicy
+from .workspace import hashes
+
+if TYPE_CHECKING:
+    from .candidate_workspace import WorkspacePolicy
 
 _MAX_CHECKPOINT_BYTES = 128_000
+_MAX_WORKSPACE_CHECKPOINT_BYTES = 1_100_000
 _ID_FIELDS = ("repository_id", "run_id", "run_attempt", "job_id")
 _TEXT_FIELDS = {
     "repository": _REPOSITORY,
@@ -43,6 +49,10 @@ _FIELDS = {
     "schema", "provenance", "patch", "path", "patch_sha256", "candidate_sha256", "validation",
 }
 _BODY_FIELDS = (_FIELDS - {"path"}) | {"paths", "authorized_functions"}
+_WORKSPACE_FIELDS = {
+    "schema", "provenance", "policy", "original_sha256", "delta", "delta_sha256", "validation",
+    "oracle_sha256",
+}
 _VALIDATION_FIELDS = (
     "passed", "exit_code", "timed_out", "output_limited",
     "image_id", "cleanup_confirmed", "pytest_passed_count",
@@ -63,6 +73,17 @@ class SavedCheckpoint:
         if isinstance(self.candidate_sha256, str):
             return {self.candidate.changed_paths[0]: self.candidate_sha256}
         return self.candidate_sha256
+
+
+@dataclass(frozen=True, slots=True)
+class SavedWorkspaceCheckpoint:
+    """Exact workspace bytes recovered for fresh protected verification."""
+
+    files: dict[str, bytes] = field(repr=False)
+    delta_sha256: str
+    policy: WorkspacePolicy
+    provenance: dict
+    oracle_sha256: str
 
 
 @contextmanager
@@ -211,8 +232,12 @@ def save_checkpoint(
         record.update(schema=1, path=paths[0], candidate_sha256=digests[paths[0]])
     else:
         record.update(schema=2, paths=paths, candidate_sha256=digests, authorized_functions=scope)
+    _write_checkpoint(path, record, _MAX_CHECKPOINT_BYTES)
+
+
+def _write_checkpoint(path: Path, record: dict, limit: int) -> None:
     data = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    if len(data) > _MAX_CHECKPOINT_BYTES:
+    if len(data) > limit:
         raise GitHubError("repair checkpoint exceeds the byte limit")
     try:
         with _private_parent(path) as parent:
@@ -239,7 +264,7 @@ def save_checkpoint(
         raise GitHubError("cannot store repair checkpoint securely") from None
 
 
-def _read_checkpoint(path: Path) -> bytes:
+def _read_checkpoint(path: Path, limit: int = _MAX_CHECKPOINT_BYTES) -> bytes:
     try:
         with _private_parent(path) as parent:
             descriptor = os.open(
@@ -251,13 +276,13 @@ def _read_checkpoint(path: Path) -> bytes:
                     not stat.S_ISREG(info.st_mode)
                     or info.st_uid != os.getuid()
                     or stat.S_IMODE(info.st_mode) != 0o600
-                    or not 0 < info.st_size <= _MAX_CHECKPOINT_BYTES
+                    or not 0 < info.st_size <= limit
                 ):
                     raise GitHubError("repair checkpoint must be a bounded caller-owned 0600 file")
-                raw = stream.read(_MAX_CHECKPOINT_BYTES + 1)
+                raw = stream.read(limit + 1)
     except OSError:
         raise GitHubError("cannot read repair checkpoint securely") from None
-    if not raw or len(raw) > _MAX_CHECKPOINT_BYTES:
+    if not raw or len(raw) > limit:
         raise GitHubError("repair checkpoint exceeds the byte limit")
     return raw
 
@@ -303,3 +328,89 @@ def load_checkpoint(
         raise GitHubError("repair checkpoint patch digest does not match its exact bytes")
     bound_scope = {key: frozenset(names) for key, names in scope.items()} if scope else None
     return SavedCheckpoint(candidate, digest, digests, bound_scope)
+
+
+def _workspace_handoff(
+    original: dict[str, bytes], files: dict[str, bytes], policy: WorkspacePolicy,
+) -> tuple[dict[str, bytes | None], str]:
+    from .candidate_workspace import workspace_delta, workspace_diff
+
+    try:
+        delta = workspace_delta(original, files, policy)
+    except ValueError as error:
+        raise GitHubError("candidate exceeds the authorized workspace scope") from error
+    if not delta:
+        raise GitHubError("workspace candidate contains no changes")
+    diff = workspace_diff(original, files).encode()
+    return delta, hashlib.sha256(diff).hexdigest()
+
+
+def _workspace_policy_record(policy: WorkspacePolicy) -> dict:
+    # JSON round-trip makes the tuple-valued roots agree after reopening the checkpoint.
+    return json.loads(json.dumps(asdict(policy)))
+
+
+def save_workspace_checkpoint(
+    path: Path, provenance: dict, original: dict[str, bytes], files: dict[str, bytes],
+    validation: dict, *, workspace_policy: WorkspacePolicy, oracle_sha256: str,
+) -> None:
+    """Keep only changed bytes and their exact authorization outside the checkout."""
+    if not _matches(oracle_sha256, _SHA256):
+        raise GitHubError("workspace checkpoint requires the approved independent check digest")
+    delta, digest = _workspace_handoff(original, files, workspace_policy)
+    _write_checkpoint(path, {
+        "schema": 3,
+        "provenance": _provenance(provenance),
+        "policy": _workspace_policy_record(workspace_policy),
+        "original_sha256": hashes(original),
+        "delta": {key: data.decode("utf-8") if data is not None else None
+                  for key, data in delta.items()},
+        "delta_sha256": digest,
+        "validation": _validation_record(validation),
+        "oracle_sha256": oracle_sha256,
+    }, _MAX_WORKSPACE_CHECKPOINT_BYTES)
+
+
+def load_workspace_checkpoint(
+    path: Path, provenance: dict, original: dict[str, bytes], *,
+    workspace_policy: WorkspacePolicy, oracle_sha256: str,
+) -> SavedWorkspaceCheckpoint:
+    """Reconstruct a policy-bound candidate for fresh isolated verification."""
+    value = _decode_json(_read_checkpoint(path, _MAX_WORKSPACE_CHECKPOINT_BYTES))
+    if (
+        not isinstance(value, dict) or value.keys() != _WORKSPACE_FIELDS
+        or type(value["schema"]) is not int or value["schema"] != 3
+    ):
+        raise GitHubError("workspace checkpoint has an unsupported schema")
+    bound = _provenance(provenance)
+    if (
+        _provenance(value["provenance"]) != bound
+        or value["original_sha256"] != hashes(original)
+        or value["policy"] != _workspace_policy_record(workspace_policy)
+        or not _matches(oracle_sha256, _SHA256)
+        or value["oracle_sha256"] != oracle_sha256
+    ):
+        raise GitHubError("workspace checkpoint differs from the approved run or scope")
+    _validation_record(value["validation"])
+    changes = value["delta"]
+    if (
+        not isinstance(changes, dict) or not changes
+        or len(changes) > workspace_policy.max_changed
+        or any(content is not None and not isinstance(content, str) for content in changes.values())
+    ):
+        raise GitHubError("workspace checkpoint contains an invalid change set")
+    files = dict(original)
+    expected_delta = {}
+    try:
+        for key, data in changes.items():
+            if data is None:
+                del files[key]
+                expected_delta[key] = None
+            else:
+                expected_delta[key] = files[key] = data.encode("utf-8")
+    except (KeyError, UnicodeError):
+        raise GitHubError("workspace checkpoint changes do not apply to the original") from None
+    delta, digest = _workspace_handoff(original, files, workspace_policy)
+    if delta != expected_delta or digest != value["delta_sha256"]:
+        raise GitHubError("workspace checkpoint digest differs from its exact candidate")
+    return SavedWorkspaceCheckpoint(files, digest, workspace_policy, bound, oracle_sha256)

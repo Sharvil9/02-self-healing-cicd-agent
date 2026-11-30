@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from .engineering_session import WorkspaceOptions
 from .github_discovery import discover_failures
 from .github_gateway import GitHubProfile, _positive_id
 from .github_http import GitHubError, GitHubHTTP
@@ -49,6 +50,7 @@ def _process(
     job: WorkerJob,
     allow_functions: Sequence[str],
     investigation: InvestigationLimits | None,
+    workspace: WorkspaceOptions | None,
 ) -> tuple[int, bool]:
     prefix = f"{state.name}-{job.run_id}-{job.run_attempt}"
     checkpoint = state.with_name(f"{prefix}.candidate.json")
@@ -66,6 +68,7 @@ def _process(
         save_candidate=None if resume else checkpoint,
         resume_candidate=checkpoint if resume else None,
         investigation=None if resume else investigation,
+        workspace=workspace,
     )
     # A verified checkpoint can reconcile partial publication on the next invocation.
     deferred = code == 2 and not resume and os.path.lexists(checkpoint)
@@ -87,6 +90,7 @@ def auto_github(
     max_jobs: int,
     allow_functions: Sequence[str],
     investigation: InvestigationLimits | None = None,
+    workspace: WorkspaceOptions | None = None,
 ) -> int:
     """Discover, verify and publish at most the authorized number of jobs."""
     try:
@@ -97,11 +101,21 @@ def auto_github(
         if not (1 <= scans <= 60 and 5 <= poll_seconds <= 60 and 1 <= max_jobs <= 3):
             raise GitHubError("worker requires 1–60 scans, a 5–60 second interval, and 1–3 jobs")
         functions = _authorized_functions(allow_functions)
+        if workspace is not None and (
+            functions or investigation is not None or workspace.oracle_path is None
+            or workspace.oracle_sha256 is None
+        ):
+            raise GitHubError("workspace worker requires one strategy and a private oracle")
         profile_values = [job_name, step_name, {
             path: sorted(names) for path, names in functions.items()
         }]
         if investigation is not None:
             profile_values.append(asdict(investigation))
+        if workspace is not None:
+            profile_values.append({
+                "workspace": asdict(workspace.policy), "limits": asdict(workspace.limits),
+                "oracle_sha256": workspace.oracle_sha256,
+            })
         profile_data = json.dumps(profile_values, sort_keys=True).encode()
         profile_hash = hashlib.sha256(profile_data).hexdigest()
         processed = 0
@@ -129,8 +143,10 @@ def auto_github(
                     job = jobs[0]
                     code, deferred = _process(
                         state, profile, workflow_id, base_branch, job, allow_functions,
-                        investigation,
+                        investigation, workspace,
                     )
+                    if code == 130:
+                        return 130
                     if deferred:
                         print("M05 publication recovery is pending from the saved checkpoint.")
                         return 2

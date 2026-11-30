@@ -6,12 +6,18 @@ from unittest.mock import Mock
 
 import pytest
 
+from self_healing_ci.candidate_workspace import WorkspacePolicy
 from self_healing_ci.contracts import FailureEvidence, PatchCandidate
-from self_healing_ci.github_checkpoint import SavedCheckpoint
+from self_healing_ci.github_checkpoint import (
+    SavedCheckpoint,
+    load_workspace_checkpoint,
+    save_workspace_checkpoint,
+)
 from self_healing_ci.github_gateway import GitHubFailure, GitHubProfile
 from self_healing_ci.github_http import GitHubError
 from self_healing_ci.github_intake import VALIDATOR_IMAGE
-from self_healing_ci.github_publish import publish_verified
+from self_healing_ci.github_publish import eligible_workspace, publish_verified, publish_workspace
+from self_healing_ci.isolation import ValidationResult
 from self_healing_ci.k2_runtime import K2_SHA256, LLAMA_BUILD
 from self_healing_ci.llama_model import K2_MODEL
 from self_healing_ci.workspace import hashes
@@ -45,6 +51,7 @@ BODY_REPAIRED = {
 }
 BODY_SCOPE = {PATH: frozenset({"total"}), SECOND_PATH: frozenset({"discount"})}
 EXPLICIT_BASE = "maintenance/next"
+ORACLE_SHA = "a" * 64
 
 
 def _validation(exit_code, stdout):
@@ -208,6 +215,150 @@ class GitHubFake:
         if self.lose_pull_response:
             raise GitHubError("timed out")
         return pull
+
+
+@pytest.fixture
+def workspace_handoff(handoff):
+    profile, failure, repair, runtime = handoff
+    removed = "src/obsolete/old.py"
+    failure = replace(failure, files={**failure.files, removed: b"OLD = 1\n"})
+    files = {key: content for key, content in failure.files.items() if key != removed}
+    replacement = b"from helper import Adjustment\n\ndef total(value):\n    return value + 2\n"
+    added = {
+        "src/helper.py": b"class Adjustment:\n    amount = 2\n",
+        "src/extra/feature.py": b"VALUE = 8\n",
+        "src/extra/__init__.py": b"",
+    }
+    files.update({PATH: replacement, **added})
+    policy = WorkspacePolicy(allow_create=True, allow_delete=True, max_changed=5)
+    baseline = ValidationResult(duration_seconds=0.03, **repair["baseline"])
+    result = ValidationResult(duration_seconds=0.04, **repair["attempts"][0]["validation"])
+    fake = GitHubFake()
+    original_tree = fake.trees[BASE_TREE]["tree"]
+    original_tree.extend((
+        _entry("src/obsolete", "040000", "tree", "7" * 40),
+        _entry(removed, "100644", "blob", _git_blob(failure.files[removed])),
+        _entry("README.md", "100644", "blob", "8" * 40),
+    ))
+    new_tree = [deepcopy(entry) for entry in original_tree if entry["path"] not in {
+        removed, "src/obsolete", PATH,
+    }]
+    next(entry for entry in new_tree if entry["path"] == "src")["sha"] = "5" * 40
+    new_tree.append(_entry("src/extra", "040000", "tree", "9" * 40))
+    new_tree.extend(_entry(path, "100644", "blob", _git_blob(content))
+                    for path, content in {PATH: replacement, **added}.items())
+    fake.trees[REPAIR_TREE] = {"sha": REPAIR_TREE, "truncated": False, "tree": new_tree}
+
+    def create_tree(base, changes, *, workspace_limit):
+        assert base == BASE_TREE
+        assert changes == {PATH: replacement, **added, removed: None} and workspace_limit == 5
+        fake.calls.append("tree")
+        return REPAIR_TREE
+
+    fake.create_tree = create_tree
+    return fake, profile, failure, files, baseline, result, runtime, policy
+
+
+def _independent(result):
+    return replace(result, stdout="private oracle result", metadata={
+        **result.metadata, "independent_match": True, "oracle_sha256": ORACLE_SHA,
+    })
+
+
+def test_workspace_pre_checkpoint_eligibility_requires_uninterrupted_runtime(workspace_handoff):
+    _, profile, failure, files, baseline, result, runtime, policy = workspace_handoff
+    approved = eligible_workspace(
+        profile, failure, files, baseline, result, runtime, HEAD,
+        workspace_policy=policy, verified_sha256=hashes(files),
+        independent=_independent(result), oracle_sha256=ORACLE_SHA,
+    )
+    assert len(approved.before_files.keys() | approved.after_files.keys()) == 5
+    with pytest.raises(GitHubError, match="lacks a verified K2 session"):
+        eligible_workspace(
+            profile, failure, files, baseline, result,
+            {**runtime, "interruption": "memory_pressure"}, HEAD,
+            workspace_policy=policy, verified_sha256=hashes(files),
+            independent=_independent(result), oracle_sha256=ORACLE_SHA,
+        )
+
+
+def test_workspace_publication_and_exact_checkpoint_replay(workspace_handoff, tmp_path):
+    fake, profile, failure, files, baseline, result, runtime, policy = workspace_handoff
+    report = {}
+    publish_workspace(
+        lambda: fake, profile, failure, files, baseline, result, runtime, HEAD, report,
+        workspace_policy=policy, verified_sha256=hashes(files),
+        independent=_independent(result), oracle_sha256=ORACLE_SHA,
+    )
+    assert report["status"] == "published"
+    assert fake.calls == ["tree", "commit", "branch", "pull"]
+    assert "workspace policy admitted source changes in 5 file(s)" in fake.pulls[0]["body"]
+    assert "class Adjustment" not in fake.pulls[0]["body"]
+    path = tmp_path / "checkpoint.json"
+    tmp_path.chmod(0o700)
+    save_workspace_checkpoint(
+        path, failure.metadata, failure.files, files,
+        {
+            "passed": True, "exit_code": 0, "timed_out": False, "output_limited": False,
+            "image_id": VALIDATOR_IMAGE, "cleanup_confirmed": True, "pytest_passed_count": 3,
+        },
+        workspace_policy=policy, oracle_sha256=ORACLE_SHA,
+    )
+    saved = load_workspace_checkpoint(
+        path, failure.metadata, failure.files, workspace_policy=policy, oracle_sha256=ORACLE_SHA,
+    )
+    assert saved.delta_sha256 == report["patch_sha256"]
+    replay = {}
+    publish_workspace(
+        lambda: fake, profile, failure, files, baseline, result, None, HEAD, replay,
+        workspace_policy=policy, verified_sha256=hashes(files), checkpoint=saved,
+        independent=_independent(result), oracle_sha256=ORACLE_SHA,
+    )
+    assert replay == {**report, "mutation_requests": 0}
+    assert fake.calls == ["tree", "commit", "branch", "pull"]
+
+
+@pytest.mark.parametrize(("defect", "calls"), [
+    ("test_bytes", []), ("revision", []), ("no_runtime", []),
+    ("protected_tree", ["tree"]), ("original_collision", []), ("unexpected_leaf", ["tree"]),
+    ("missing_oracle_pass", []), ("wrong_oracle", []),
+])
+def test_workspace_handoff_and_tree_fail_before_branch_creation(workspace_handoff, defect, calls):
+    fake, profile, failure, files, baseline, result, runtime, policy = workspace_handoff
+    digest = hashes(files)
+    independent, oracle_sha = _independent(result), ORACLE_SHA
+    if defect == "test_bytes":
+        files["tests/test_calc.py"] = b"# replaced\n"
+        digest = hashes(files)
+    elif defect == "revision":
+        files[PATH] = b"x = 7\n"
+    elif defect == "no_runtime":
+        runtime = None
+    elif defect == "protected_tree":
+        test_dir = next(
+            entry for entry in fake.trees[REPAIR_TREE]["tree"] if entry["path"] == "tests"
+        )
+        test_dir["sha"] = "1" * 40
+    elif defect == "original_collision":
+        fake.trees[BASE_TREE]["tree"].append(_entry("src/helper.py", "100644", "blob", "2" * 40))
+    elif defect == "unexpected_leaf":
+        fake.trees[REPAIR_TREE]["tree"].append(
+            _entry("src/unexpected.py", "100644", "blob", "3" * 40)
+        )
+    elif defect == "missing_oracle_pass":
+        independent = result
+    else:
+        oracle_sha = "b" * 64
+    report = {}
+    with pytest.raises(GitHubError):
+        publish_workspace(
+            lambda: fake, profile, failure, files, baseline, result, runtime, HEAD, report,
+            workspace_policy=policy, verified_sha256=digest,
+            independent=independent, oracle_sha256=oracle_sha,
+        )
+    assert report["status"] == "blocked"
+    assert fake.calls == calls
+    assert fake.refs == {"main": HEAD} and not fake.pulls
 
 
 @pytest.mark.parametrize("lose_responses", [False, True])

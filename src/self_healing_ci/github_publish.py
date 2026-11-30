@@ -6,17 +6,24 @@ import hashlib
 import tempfile
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .ci_logs import pytest_failure_counts, pytest_pass_count
 from .contracts import PatchCandidate
-from .github_checkpoint import SavedCheckpoint
+from .github_checkpoint import (
+    SavedCheckpoint,
+    SavedWorkspaceCheckpoint,
+    _provenance,
+    _workspace_handoff,
+)
 from .github_gateway import (
+    _SHA256,
     MAX_TREE_ENTRIES,
     GitHubFailure,
     GitHubProfile,
+    _matches,
     _object,
     _positive_id,
     _same_id,
@@ -25,11 +32,15 @@ from .github_gateway import (
 from .github_http import GitHubError
 from .github_intake import VALIDATOR_IMAGE
 from .github_write_http import _check_base_branch
+from .isolation import ValidationResult
 from .k2_runtime import K2_CONTEXTS, K2_SHA256, LLAMA_BUILD
 from .llama_model import K2_MODEL
 from .patches import apply_pilot_candidate, apply_repair_candidate
 from .policy import PatchSafetyPolicy
 from .workspace import hashes, read_snapshot, write_snapshot
+
+if TYPE_CHECKING:
+    from .candidate_workspace import WorkspacePolicy
 
 
 class PublicationHTTP(Protocol):
@@ -39,7 +50,10 @@ class PublicationHTTP(Protocol):
     def ref(self, branch: str) -> str | None: ...
     def commit(self, sha: str) -> dict: ...
     def tree(self, sha: str) -> dict: ...
-    def create_tree(self, base_tree: str, files: Mapping[str, bytes]) -> str: ...
+    def create_tree(
+        self, base_tree: str, files: Mapping[str, bytes | None], *,
+        workspace_limit: int | None = None,
+    ) -> str: ...
     def create_commit(self, tree: str, parent: str, message: str) -> str: ...
     def create_branch(self, branch: str, sha: str) -> None: ...
     def find_pulls(self, branch: str) -> list[dict]: ...
@@ -71,17 +85,7 @@ def _verified_log(validation: dict, *, exit_code: int) -> str:
     return validation["stdout"] + "\n" + validation["stderr"]
 
 
-def eligible_candidate(
-    profile: GitHubProfile,
-    failure: GitHubFailure,
-    repair: dict,
-    model_runtime: dict | None,
-    expected_head: str,
-    *,
-    checkpoint: SavedCheckpoint | None = None,
-    authorized_functions: Mapping[str, frozenset[str]] | None = None,
-) -> _VerifiedEdit:
-    """Recover only the exact bytes validated by the trusted repair controller."""
+def _require_failed_run(profile: GitHubProfile, failure: GitHubFailure, expected_head: str) -> None:
     source = failure.metadata
     head = _sha(expected_head)
     run_id = source.get("run_id")
@@ -101,6 +105,33 @@ def eligible_candidate(
         or failure.evidence.workflow_run_id != run_id
     ):
         raise GitHubError("repair is outside the authorized failed run and workflow")
+
+
+def _require_model_runtime(model_runtime: dict | None) -> None:
+    if (
+        model_runtime is None
+        or model_runtime.get("artifact_sha256") != K2_SHA256
+        or model_runtime.get("runtime_build") != LLAMA_BUILD
+        or model_runtime.get("context_tokens") not in K2_CONTEXTS
+        or model_runtime.get("reaped") is not True
+        or model_runtime.get("interruption") is not None
+    ):
+        raise GitHubError("repair lacks a verified K2 session")
+
+
+def eligible_candidate(
+    profile: GitHubProfile,
+    failure: GitHubFailure,
+    repair: dict,
+    model_runtime: dict | None,
+    expected_head: str,
+    *,
+    checkpoint: SavedCheckpoint | None = None,
+    authorized_functions: Mapping[str, frozenset[str]] | None = None,
+) -> _VerifiedEdit:
+    """Recover only the exact bytes validated by the trusted repair controller."""
+    _require_failed_run(profile, failure, expected_head)
+    source = failure.metadata
     if (
         repair.get("outcome") != "verified"
         or repair.get("original_preserved") is not True
@@ -110,16 +141,9 @@ def eligible_candidate(
     ):
         raise GitHubError("repair is ineligible for publication")
     if checkpoint is None:
-        if (
-            repair.get("model") != K2_MODEL
-            or model_runtime is None
-            or model_runtime.get("artifact_sha256") != K2_SHA256
-            or model_runtime.get("runtime_build") != LLAMA_BUILD
-            or model_runtime.get("context_tokens") not in K2_CONTEXTS
-            or model_runtime.get("reaped") is not True
-            or model_runtime.get("interruption") is not None
-        ):
+        if repair.get("model") != K2_MODEL:
             raise GitHubError("repair lacks a verified K2 session")
+        _require_model_runtime(model_runtime)
     elif (
         model_runtime is not None
         or repair.get("model") is not None
@@ -230,6 +254,57 @@ def _require_tree_change(
         raise GitHubError("proposed Git tree differs outside the verified source edit")
 
 
+def _workspace_ancestors(edit: _VerifiedEdit) -> set[str]:
+    affected = set()
+    for path in edit.before_files.keys() | edit.after_files.keys():
+        parts = path.split("/")
+        affected.update("/".join(parts[:index]) for index in range(1, len(parts)))
+    return affected
+
+
+def _require_workspace_base(before: dict[str, tuple[str, str, str]], edit: _VerifiedEdit) -> None:
+    if (
+        any(before.get(path) != ("100644", "blob", _git_blob(content))
+            for path, content in edit.before_files.items())
+        or any(path in before for path in edit.after_files.keys() - edit.before_files.keys())
+        or any(path in before and before[path][:2] != ("040000", "tree")
+               for path in _workspace_ancestors(edit))
+    ):
+        raise GitHubError("workspace paths conflict with the immutable Git tree")
+
+
+def _require_workspace_tree_change(
+    before: dict[str, tuple[str, str, str]],
+    after: dict[str, tuple[str, str, str]],
+    edit: _VerifiedEdit,
+) -> None:
+    affected = _workspace_ancestors(edit)
+    protected_trees = {
+        path: value for path, value in before.items() if value[1] == "tree" and path not in affected
+    }
+    expected_leaves = {
+        path: value for path, value in before.items()
+        if value[1] != "tree" and path not in edit.before_files
+    }
+    expected_leaves.update({
+        path: ("100644", "blob", _git_blob(content)) for path, content in edit.after_files.items()
+    })
+    required = {
+        directory for directory in affected
+        if any(path.startswith(directory + "/") for path in expected_leaves.keys()
+               | protected_trees.keys())
+    }
+    if (
+        {path: value for path, value in after.items() if value[1] != "tree"} != expected_leaves
+        or {path: value for path, value in after.items()
+            if value[1] == "tree" and path not in affected} != protected_trees
+        or affected.intersection(after) != required
+        or any(after[path][:2] != ("040000", "tree") or after[path] == before.get(path)
+               for path in required)
+    ):
+        raise GitHubError("proposed Git tree differs outside the verified workspace changes")
+
+
 def _commit_tree(http: PublicationHTTP, sha: str) -> tuple[dict, str]:
     commit = http.commit(sha)
     if commit.get("sha") != sha:
@@ -261,11 +336,19 @@ def _require_repair_commit(
         raise GitHubError("repair branch has a conflicting commit")
 
 
-def _evidence_body(failure: GitHubFailure, edit: _VerifiedEdit, *, function_body: bool) -> str:
+def _evidence_body(
+    failure: GitHubFailure, edit: _VerifiedEdit, *, function_body: bool, workspace: bool,
+) -> str:
     source = failure.metadata
     url = f"https://github.com/{source['repository']}/actions/runs/{source['run_id']}"
     scope = "The patch policy admitted one existing Python return expression. "
-    if function_body:
+    if workspace:
+        count = len(edit.before_files.keys() | edit.after_files.keys())
+        scope = (
+            f"The workspace policy admitted source changes in {count} file(s). "
+            "The approved independent correctness check passed. "
+        )
+    elif function_body:
         count = len(edit.after_files)
         count_label = "1 file." if count == 1 else f"{count} files."
         scope = (
@@ -336,6 +419,82 @@ def publish_verified(
         profile, failure, repair, model_runtime, expected_head, checkpoint=checkpoint,
         authorized_functions=authorized_functions,
     )
+    _publish_edit(
+        open_http, profile, failure, expected_head, publication, edit,
+        function_body=authorized_functions is not None, base_branch=base_branch,
+    )
+
+
+def eligible_workspace(
+    profile: GitHubProfile, failure: GitHubFailure,
+    files: dict[str, bytes], baseline: ValidationResult, validation: ValidationResult,
+    model_runtime: dict | None, expected_head: str, *,
+    workspace_policy: WorkspacePolicy, verified_sha256: Mapping[str, str],
+    independent: ValidationResult, oracle_sha256: str,
+    checkpoint: SavedWorkspaceCheckpoint | None = None,
+) -> _VerifiedEdit:
+    """Require the same protected verification before checkpointing or publishing."""
+    _require_failed_run(profile, failure, expected_head)
+    delta, digest = _workspace_handoff(failure.files, files, workspace_policy)
+    if hashes(files) != verified_sha256:
+        raise GitHubError("workspace bytes differ from the verified revision")
+    if checkpoint is None:
+        _require_model_runtime(model_runtime)
+    elif (
+        model_runtime is not None or checkpoint.files != files
+        or digest != checkpoint.delta_sha256 or checkpoint.policy != workspace_policy
+        or checkpoint.provenance != _provenance(failure.metadata)
+        or checkpoint.oracle_sha256 != oracle_sha256
+    ):
+        raise GitHubError("workspace checkpoint differs from the verified revision or scope")
+    counts = pytest_failure_counts(_verified_log(asdict(baseline), exit_code=1))
+    passed = pytest_pass_count(_verified_log(asdict(validation), exit_code=0))
+    expected = failure.metadata.get("pytest_failed_count")
+    if (
+        counts is None or not _positive_id(expected)
+        or counts[0] != expected or passed != sum(counts)
+    ):
+        raise GitHubError("workspace does not corroborate the complete failed-run test count")
+    _verified_log(asdict(independent), exit_code=0)
+    if (
+        not _matches(oracle_sha256, _SHA256)
+        or independent.metadata.get("independent_match") is not True
+        or independent.metadata.get("oracle_sha256") != oracle_sha256
+    ):
+        raise GitHubError("workspace lacks an approved independent correctness result")
+    return _VerifiedEdit(
+        {path: failure.files[path] for path in delta if path in failure.files},
+        {path: content for path, content in delta.items() if content is not None},
+        digest, counts[0], passed,
+    )
+
+
+def publish_workspace(
+    open_http: Callable[[], PublicationHTTP], profile: GitHubProfile, failure: GitHubFailure,
+    files: dict[str, bytes], baseline: ValidationResult, validation: ValidationResult,
+    model_runtime: dict | None, expected_head: str, publication: dict, *,
+    workspace_policy: WorkspacePolicy, verified_sha256: Mapping[str, str],
+    independent: ValidationResult, oracle_sha256: str,
+    base_branch: str | None = None, checkpoint: SavedWorkspaceCheckpoint | None = None,
+) -> None:
+    """Publish exact workspace bytes verified by an in-process protected test run."""
+    publication.update(status="blocked", mutation_requests=0)
+    edit = eligible_workspace(
+        profile, failure, files, baseline, validation, model_runtime, expected_head,
+        workspace_policy=workspace_policy, verified_sha256=verified_sha256,
+        independent=independent, oracle_sha256=oracle_sha256, checkpoint=checkpoint,
+    )
+    _publish_edit(
+        open_http, profile, failure, expected_head, publication, edit,
+        function_body=False, base_branch=base_branch, workspace_limit=workspace_policy.max_changed,
+    )
+
+
+def _publish_edit(
+    open_http: Callable[[], PublicationHTTP], profile: GitHubProfile, failure: GitHubFailure,
+    expected_head: str, publication: dict, edit: _VerifiedEdit, *,
+    function_body: bool, base_branch: str | None, workspace_limit: int | None = None,
+) -> None:
     source = failure.metadata
     branch = f"codex/repair-{source['run_id']}-{expected_head[:12]}"
     base = source.get("head_branch")
@@ -344,7 +503,8 @@ def publish_verified(
         raise GitHubError("workflow run is outside the authorized publication base")
     base_tree = _sha(source.get("tree_sha"))
     title = f"Repair failed CI run {source['run_id']}"
-    body = _evidence_body(failure, edit, function_body=authorized_functions is not None)
+    workspace = workspace_limit is not None
+    body = _evidence_body(failure, edit, function_body=function_body, workspace=workspace)
     message = f"{title}\n\nVerified patch SHA-256: {edit.patch_sha256}"
     publication.update(branch=branch, expected_head=expected_head, patch_sha256=edit.patch_sha256)
 
@@ -362,6 +522,9 @@ def publish_verified(
     if tree != base_tree:
         raise GitHubError("failed commit tree differs from the immutable intake")
     before = _tree_entries(http, base_tree)
+    if workspace:
+        _require_workspace_base(before, edit)
+    require_tree_change = _require_workspace_tree_change if workspace else _require_tree_change
 
     branch_sha = http.ref(branch)
     if branch_sha is None:
@@ -369,8 +532,15 @@ def publish_verified(
         if http.find_pulls(branch):
             raise GitHubError("a previous pull request already used the repair branch")
         publication["mutation_requests"] += 1
-        tree = http.create_tree(base_tree, edit.after_files)
-        _require_tree_change(before, _tree_entries(http, tree), edit)
+        if workspace:
+            changes = {
+                **edit.after_files,
+                **dict.fromkeys(edit.before_files.keys() - edit.after_files.keys()),
+            }
+            tree = http.create_tree(base_tree, changes, workspace_limit=workspace_limit)
+        else:
+            tree = http.create_tree(base_tree, edit.after_files)
+        require_tree_change(before, _tree_entries(http, tree), edit)
         publication["mutation_requests"] += 1
         branch_sha = http.create_commit(tree, expected_head, message)
         commit, commit_tree = _commit_tree(http, branch_sha)
@@ -384,7 +554,7 @@ def publish_verified(
         _require_fresh_branch(http, branch, branch_sha)
     else:
         commit, tree = _commit_tree(http, branch_sha)
-        _require_tree_change(before, _tree_entries(http, tree), edit)
+        require_tree_change(before, _tree_entries(http, tree), edit)
         _require_repair_commit(commit, tree, expected_head, tree, message)
     publication.update(branch_state="confirmed", repair_commit=branch_sha)
 

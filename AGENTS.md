@@ -17,6 +17,14 @@ controller owns authorization, deterministic dispatch, isolation, budgets
 and independent verification. A model request grants neither shell access
 nor permission to expand the approved repository or patch scope.
 
+V2.2 uses one session-owned candidate with numbered revisions. An operator
+authorizes Python source prefixes, file-count budgets, and creation or
+deletion separately. The model can edit complete Python structures inside
+that scope. Tests and the independent verifier are controller-owned.
+GitHub workspace publication requires a passing independent result bound
+to the approved private oracle. A workspace checkpoint requires fresh
+verification before publication.
+
 The provisional M03 model is the checksum-pinned K2-Horizon 7B Q8_0
 checkpoint served by llama.cpp b12823. The normal context is 8K. Use 16K
 only when the host has memory headroom. Use ordinary effort first and a
@@ -52,9 +60,10 @@ containers. Run it before describing validator controls as verified:
     RUN_SANDBOX_TESTS=1 uv run pytest tests/test_sandbox.py -q
 
 Model evaluations produce evidence separately from unit tests.
-Use the pinned validator in OrbStack for candidate code. Bounded edits to
-existing top-level function bodies require explicitly authorized paths and
-names. New evidence must identify the artifact, controller, frozen inputs
+Use the pinned validator in OrbStack for candidate code. Function-body
+mode requires explicitly authorized paths and names. Workspace mode
+requires explicit source prefixes and separately enabled additions or
+deletions. New evidence must identify the artifact, controller, frozen inputs
 and terminal outcome. Candidate execution stays in the container.
 
 ## Trust and execution boundaries

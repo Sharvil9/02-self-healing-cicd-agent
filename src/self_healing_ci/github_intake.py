@@ -10,12 +10,15 @@ import tempfile
 import time
 from collections.abc import Sequence
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
 
 from .ci_logs import pytest_pass_count
-from .github_gateway import GitHubActionsGateway, GitHubProfile, _positive_id, _sha
+from .engineering_session import WorkspaceOptions, baseline_counts, run_engineering, verified_tests
+from .github_gateway import GitHubActionsGateway, GitHubFailure, GitHubProfile, _positive_id, _sha
 from .github_http import GitHubError, GitHubHTTP
 from .investigation import InvestigationLimits, Investigator
+from .isolation import ValidationResult
 from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2_CONTEXT, K2RepairSession
 from .llama_model import K2_MODEL
 from .patches import PatchRejected, _validate_source_path
@@ -23,7 +26,7 @@ from .policy import PatchSafetyPolicy
 from .ports import GitHubGateway
 from .repair import repair_repository
 from .state import RepairBudget
-from .workspace import write_snapshot
+from .workspace import hashes, write_snapshot
 
 _PROVENANCE_FIELDS = (
     "repository", "repository_id", "workflow_id", "workflow_path", "workflow_sha256",
@@ -132,6 +135,104 @@ def _check_base_branch(branch: str) -> None:
         raise GitHubError("agent-generated repair branches are outside publication scope")
 
 
+def _run_workspace(
+    profile: GitHubProfile, failure: GitHubFailure, provenance: dict, result: dict,
+    workspace: WorkspaceOptions, server: Path, artifact: Path, expected_head: str | None,
+    save: Path | None, resume: Path | None, base_branch: str | None,
+) -> None:
+    from .github_checkpoint import load_workspace_checkpoint, save_workspace_checkpoint
+    from .github_publish import eligible_workspace, publish_workspace
+    from .github_write_http import GitHubWriteHTTP
+    from .workspace_runner import engineering_oracle, engineering_verifier
+
+    validate = engineering_verifier(failure.evidence.commit_sha)
+    independent = None
+    oracle_sha256 = workspace.oracle_sha256
+    if workspace.oracle_path is not None:
+        independent, actual_oracle = engineering_oracle(
+            failure.evidence.commit_sha, workspace.oracle_path,
+        )
+        if actual_oracle != oracle_sha256:
+            raise GitHubError("workspace oracle differs from the approved profile")
+    result.update(stage="repair", scope="revisioned_workspace")
+    runtime = None
+    saved = None
+    if resume is not None:
+        if independent is None or oracle_sha256 is None:
+            raise GitHubError("workspace checkpoint replay requires its approved oracle")
+        saved = load_workspace_checkpoint(
+            resume, provenance, failure.files,
+            workspace_policy=workspace.policy, oracle_sha256=oracle_sha256,
+        )
+        deadline = time.monotonic() + workspace.limits.seconds
+        baseline = validate(failure.files, None, deadline - time.monotonic())
+        total = sum(baseline_counts(baseline, failure.metadata["pytest_failed_count"]))
+        validation = validate(saved.files, None, deadline - time.monotonic())
+        result.update(
+            candidate_source="workspace_checkpoint", model=None, model_requests=0,
+            baseline=_validation_summary(asdict(baseline)),
+            validation=_validation_summary(asdict(validation)),
+        )
+        if not verified_tests(validation, total):
+            return
+        oracle = independent(saved.files, deadline - time.monotonic())
+        if not oracle.passed:
+            result["outcome"] = "independent_check_failed"
+            return
+        final = saved.files
+        verified_sha256 = hashes(final)
+    else:
+        with ExitStack() as resources:
+            session = K2RepairSession(resources, server, artifact, 4096, workspace_profile=True)
+            runtime = result["model_runtime"] = session.metadata
+            report, final = run_engineering(
+                failure.files, session, workspace.policy, validate, verify_independent=independent,
+                limits=workspace.limits,
+                expected_failed_count=failure.metadata["pytest_failed_count"],
+            )
+        result.update(
+            outcome=report["outcome"], revision=report["revision"],
+            model_requests=report["model_requests"], executions=report["executions"],
+            changed_file_count=len(report["changed_paths"]),
+            baseline=_validation_summary(report["baseline"]) if report["baseline"] else None,
+            validation=_validation_summary(report["validation"]) if report["validation"] else None,
+            workspace_actions=[
+                {"action": event["action"], "revision": event.get("after_revision")}
+                for turn in report["trace"] for event in turn["events"]
+            ],
+        )
+        if final is None:
+            return
+        baseline = ValidationResult(**report["baseline"])
+        validation = ValidationResult(**report["validation"])
+        oracle = ValidationResult(**report["independent"]) if report["independent"] else None
+        verified_sha256 = report["verified_sha256"]
+    result.update(outcome="verified", independent_verified=bool(oracle and oracle.passed))
+    if expected_head is None:
+        return
+    if oracle is None or oracle_sha256 is None:
+        raise GitHubError("workspace publication requires a verified independent oracle")
+    result["stage"] = "github_publication"
+    if save is not None:
+        eligible_workspace(
+            profile, failure, final, baseline, validation, runtime, expected_head,
+            workspace_policy=workspace.policy, verified_sha256=verified_sha256,
+            independent=oracle, oracle_sha256=oracle_sha256,
+        )
+        save_workspace_checkpoint(
+            save, provenance, failure.files, final, result["validation"],
+            workspace_policy=workspace.policy, oracle_sha256=oracle_sha256,
+        )
+        result["candidate_saved"] = True
+    publish_workspace(
+        lambda: GitHubWriteHTTP.from_environment(profile.repository, profile.repository_id),
+        profile, failure, final, baseline, validation, runtime, expected_head,
+        result["publication"],
+        workspace_policy=workspace.policy, base_branch=base_branch, checkpoint=saved,
+        verified_sha256=verified_sha256, independent=oracle, oracle_sha256=oracle_sha256,
+    )
+
+
 def _run(
     repository: str, run_id: int, profile: GitHubProfile, result: dict,
     server: Path, artifact: Path, context: int, expected_head: str | None,
@@ -139,6 +240,7 @@ def _run(
     functions: dict[str, frozenset[str]], queued_identity: tuple[int, str] | None,
     base_branch: str | None, workflow_id: int | None,
     investigation: InvestigationLimits | None,
+    workspace: WorkspaceOptions | None,
 ) -> None:
     # Validate operator authorization before the controller contacts GitHub or starts K2.
     if repository != profile.repository or not 0 < run_id < 2**63:
@@ -169,6 +271,12 @@ def _run(
         ):
             raise GitHubError("approved base branch is stale or differs from the failed run")
     provenance = {key: failure.metadata[key] for key in _CHECKPOINT_FIELDS}
+    if workspace is not None:
+        _run_workspace(
+            profile, failure, provenance, result, workspace, server, artifact, expected_head,
+            save_candidate, resume_candidate, base_branch,
+        )
+        return
     saved = None
     if resume_candidate is not None:
         saved = github_checkpoint.load_checkpoint(
@@ -268,6 +376,7 @@ def repair_github(
     base_branch: str | None = None,
     expected_workflow_id: int | None = None,
     investigation: InvestigationLimits | None = None,
+    workspace: WorkspaceOptions | None = None,
 ) -> int:
     """Repair one CI failure and publish only on explicit commit-bound opt-in."""
     milestone = "M04" if expected_head is not None else "M05" if allow_functions else "M03"
@@ -297,6 +406,13 @@ def repair_github(
                 raise GitHubError("a single candidate checkpoint requires explicit publication")
             if investigation is not None and resume_candidate is not None:
                 raise GitHubError("saved candidate replay runs without investigation")
+            if workspace is not None:
+                if allow_functions or investigation is not None:
+                    raise GitHubError("select one repair strategy for the workspace")
+                if expected_head is not None and (
+                    workspace.oracle_path is None or workspace.oracle_sha256 is None
+                ):
+                    raise GitHubError("workspace publication requires a private oracle")
             queued_identity = None
             if expected_attempt is not None or expected_run_head is not None:
                 if not _positive_id(expected_attempt):
@@ -309,7 +425,7 @@ def repair_github(
             _run(
                 repository, run_id, profile, result, server, artifact, context, expected_head,
                 save_candidate, resume_candidate, _authorized_functions(allow_functions),
-                queued_identity, base_branch, expected_workflow_id, investigation,
+                queued_identity, base_branch, expected_workflow_id, investigation, workspace,
             )
         except GitHubError as error:
             # Transport and gateway exceptions are fixed diagnostics without response content.
@@ -321,6 +437,8 @@ def repair_github(
     print(f"{milestone} {result['stage']} outcome: {result['outcome']}.")
     if expected_head is not None:
         print(f"Pull request publication {result['publication']['status']}.")
+    if result["outcome"] == "interrupted":
+        return 130
     if "reason" in result:
         print(result["reason"])
         return 2

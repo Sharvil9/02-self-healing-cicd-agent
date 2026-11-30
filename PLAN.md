@@ -1,5 +1,55 @@
 # Engineering plan and verification record
 
+## Version 2.2: revisioned engineering workspace
+
+This increment starts from `de0f9320e6addd0b6a8abb2305f3597e6d6dbbd3`.
+The V2.1 recorded replay remains verified evidence of a correct model edit.
+Its live trajectory remains blocked.
+
+The new controller applies model-selected edit transactions against the
+current revision. It supports replacement, creation, deletion, revert,
+diff, selected-test execution and full verification. Scope is explicit
+Python source prefixes and budgets. Protected files stay byte-identical.
+The worker keeps current excerpts and labels failed verification by
+revision. The typed protocol admits at most four actions per turn.
+
+The App publisher and private checkpoint use exact changed-file inventory
+and bytes. Addition and deletion readback includes directory changes.
+Publishing requires the existing immutable failure and fresh-base checks,
+complete protected pytest results, and the separately approved independent
+oracle. The durable worker binds policy and oracle to its state profile.
+Publication and replay were exercised by tests with fake remotes.
+
+The acceptance fixture contains a fresh multi-module shipping failure.
+OrbStack reproduced two failed and six passing protected tests. The private
+oracle checks 24 behavioral cases. It executes separately and compares
+observed values against an owner-held result beyond model-visible tests.
+No reference repair or faulty function names were supplied to the model.
+
+The first two 4K Metal attempts ended at the existing memory-pressure
+guard, at 132.6 and 17.6 local seconds. The second used smaller physical
+batches and shorter thinking. The workspace profile disables persistent
+prompt caching and context checkpoints and uses memory-mapped CPU weights.
+The model artifact and context stay pinned, and the same pressure monitor
+continues to stop the owned runtime.
+
+The mapped-CPU run completed six model turns and reached the 900-second
+wall deadline during the seventh. It recorded 443 normal pressure samples,
+with zero warnings and zero critical samples. K2 used ten actions to
+follow the request through the public API, planning, rendering, route
+selection and decoding. It identified the forced default lane and the
+dropped decoded value. One decoder edit committed as revision 1. The
+next replacement targeted a fragment that no longer existed. The worker
+executed only the original failing baseline, so the candidate received
+neither protected full verification nor an independent result.
+
+**Live acceptance remains unmet.** Mapped CPU loading removed the observed
+memory-pressure interruption for this run. Inference latency and repeated
+work limited progress within the bounded window. All three traces and the
+private oracle remain outside Git. The original checkout stayed unchanged.
+The regression matrix passed 528 tests including live OrbStack enforcement.
+Ruff, the locked dependency sync and both package builds passed.
+
 ## Version 2.1: model-directed investigation
 
 The `v1-prototype` tag preserves the accepted integrated prototype at

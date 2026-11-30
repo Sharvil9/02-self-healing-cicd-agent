@@ -346,6 +346,33 @@ formatting-only changes, dependency installs and lockfile fixes, package
 build failures, and edits to workflow or configuration files remain
 unsupported. The publisher creates repair branches and PRs for human review.
 
+## V2.2 revisioned engineering
+
+Use `engineer` on an authorized local Git checkout. Authorize canonical
+Python source prefixes with `--write-root`. `--allow-create` and
+`--allow-delete` enable those file operations separately. The worker
+keeps candidate changes in its session and gives each edit or revert a
+new revision. Its report contains the trace and final diff.
+
+    uv run --locked self-healing-ci engineer /path/to/checkout \
+        --write-root src/ --max-changed 12 --allow-create \
+        --oracle /private/directory/oracle.json \
+        --output /private/directory/workspace-report.json
+
+The optional private oracle file contains a Python `program` that prints a
+single JSON observation and an `expected` JSON value for independent
+comparison. Place it and each fresh report in an existing owner-only
+directory outside Git. Protected pytest runs and the independent check
+both use the pinned OrbStack validator. The model sees public test
+evidence, and the independent check stays outside its context.
+Set the model turn and wall limits with `--turns` and `--seconds`.
+
+The existing GitHub commands accept the same workspace scope and budget.
+Use `--workspace-oracle` for GitHub publication and the autonomous worker.
+A durable queue binds its workspace and oracle to the approved profile.
+The checkpoint stores the verified file delta, and replay requires fresh
+protected and independent validation before creating a reviewable PR.
+
 ## V2.1 investigative repair
 
 Use an authorized local Git checkout containing canonical Python files
