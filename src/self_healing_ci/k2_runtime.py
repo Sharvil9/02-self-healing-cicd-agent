@@ -21,6 +21,7 @@ K2_SHA256 = "5a98a289aba5c8c99ef05c9261287f19e8f586fd679bab45b632eb86b47809bf"
 K2_BYTES = 9_573_964_160
 K2_CONTEXT = 8192
 K2_CONTEXTS = (4096, K2_CONTEXT, 16_384)
+MAX_WORKSPACE_GPU_LAYERS = 24
 LLAMA_BUILD = 12823
 LLAMA_VERSION = "version: 1.1.0-dev (build 12823, commit 3ab385146)"
 DEFAULT_SERVER = Path.home() / ".cache/project02/llama-b12823/llama-b12823/llama-server"
@@ -59,15 +60,22 @@ class K2RepairSession:
         *,
         function_body: bool = False,
         workspace_profile: bool = False,
+        gpu_layers: int = 0,
     ) -> None:
         if type(context) is not int or context not in K2_CONTEXTS:
             raise ValueError("M03 requires a previously verified K2 context")
+        if (
+            type(gpu_layers) is not int or not 0 <= gpu_layers <= MAX_WORKSPACE_GPU_LAYERS
+            or (gpu_layers and not workspace_profile)
+        ):
+            raise ValueError("partial GPU offload requires the bounded workspace profile")
         self.resources = resources
         self.server = server
         self.artifact = artifact
         self.context = context
         self.function_body = function_body
         self.workspace_profile = workspace_profile
+        self.gpu_layers = gpu_layers
         self.process: subprocess.Popen | None = None
         self.monitor: threading.Thread | None = None
         self.metadata: dict = {"context_tokens": context, "requests": []}
@@ -102,17 +110,19 @@ class K2RepairSession:
             key_file.touch(mode=0o600, exist_ok=False)
             key_file.write_text(self.key + "\n", encoding="ascii")
             workspace_options = (
-                ["--device", "none", "--no-kv-offload", "--no-repack",
-                 "--cache-ram", "0", "--ctx-checkpoints", "0"]
+                ["--no-kv-offload", "--no-repack", "--cache-ram", "0", "--ctx-checkpoints", "0"]
                 if self.workspace_profile else []
             )
+            if self.workspace_profile and self.gpu_layers == 0:
+                workspace_options.extend(["--device", "none"])
             self.process = subprocess.Popen(
                 [
                     str(server), "--model", str(artifact), "--alias", self.model,
                     "--host", "127.0.0.1", "--port", str(self.port), "--offline", "--no-webui",
                     "--api-key-file", str(key_file), "--jinja", "--parallel", "1",
                     "--ctx-size", str(self.context),
-                    "--gpu-layers", "0" if self.workspace_profile else "all", "--fit", "off",
+                    "--gpu-layers", str(self.gpu_layers) if self.workspace_profile else "all",
+                    "--fit", "off",
                     "--batch-size", "128" if self.workspace_profile else "512",
                     "--ubatch-size", "32" if self.workspace_profile else "64", "--no-warmup",
                     "--no-context-shift", "--flash-attn", "on", "--cache-type-k", "f16",
@@ -129,7 +139,7 @@ class K2RepairSession:
         if self.workspace_profile:
             self.metadata.update(
                 prompt_cache_mib=0, context_checkpoints=0, reasoning_budget=256,
-                batch_size=128, microbatch_size=32, offloaded_layers=0,
+                batch_size=128, microbatch_size=32, offloaded_layers=self.gpu_layers,
                 memory_pressure_samples={"normal": 0, "warning": 0, "critical": 0},
             )
         self.resources.callback(self._close)

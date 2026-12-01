@@ -345,12 +345,22 @@ mode the controller permits imports, classes, helpers and coordinated
 changes across approved source files. Protected tests, workflow files,
 configuration and Git metadata remain immutable.
 
-Retained excerpts are read from the current revision before each model
-turn. The prompt also carries bounded failure evidence, recent tool
-observations and hypotheses. The controller uses typed batch dispatch.
-The local workspace uses the established 4K K2 context. Cache and runtime
-settings are fixed for the workspace profile, with existing health,
-memory-pressure and termination guards still active.
+Each edit or revert reports the revision transition, changed paths and
+a bounded applied diff. A repeated exact edit against its already
+applied bytes is rejected with the current revision. Unchanged file
+excerpts and unaffected observations remain available across edits.
+Changed file excerpts and affected search, import, diff and diagnostic
+evidence expire. Recent hypotheses and revision-tagged failure evidence
+remain available. The trace distinguishes useful, redundant and rejected
+actions. Revisiting identical candidate bytes does not reset the
+non-progress limit.
+
+Inference and selected-test diagnostics leave time for the final tests
+and the oracle when configured. Diagnostics also leave execution slots
+for both checks. The workspace uses the established 4K K2 context and
+mapped CPU weights by default. The local runner can opt in to bounded
+partial GPU offload. Health, memory-pressure and termination guards
+apply to both profiles.
 
 Full protected tests must pass with the original test count. The private
 behavioral oracle runs in its own isolated container. Its expected

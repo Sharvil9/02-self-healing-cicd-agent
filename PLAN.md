@@ -50,6 +50,40 @@ private oracle remain outside Git. The original checkout stayed unchanged.
 The regression matrix passed 528 tests including live OrbStack enforcement.
 Ruff, the locked dependency sync and both package builds passed.
 
+### V2.2 stabilization
+
+The controller retains unaffected observations across revisions and reports
+the applied diff in the next prompt. It rejects attempts to reapply an
+identical edit against unchanged post-edit bytes. Inference and diagnostics
+reserve 224 seconds for protected pytest and the independent oracle when
+both are configured. The session also reserves 15 seconds for cleanup.
+
+One fresh session started from the same frozen defective revision with the
+same protected tests, 24-case private oracle, 4K K2 artifact and
+llama.cpp b12823. The local runner requested 16 Metal layers and retained
+host KV storage and the existing pressure guard. All 323 guard samples
+were normal. Sampled swap usage went from 948 to 940 MiB and owned server
+RSS peaked at 7,970 MiB. The runner reaped its inference process.
+
+Five turns completed and the sixth reached the inference cutoff at
+660 seconds. The completed responses spent 430.0 seconds processing
+5,680 prompt tokens and 202.4 seconds generating 745 tokens. The trace
+recorded nine useful actions, two redundant actions and zero rejections.
+The model traced the failure across modules, made one source edit at
+revision 1 and selected full protected verification. Two tests still
+failed and six passed. It requested verification again on the same
+revision without editing the decoding path. The controller reused the
+red result. The independent gate remained pending.
+
+**Live acceptance remains unmet.** Prompt processing dominated the time
+budget and the model also failed to revise after red test evidence. The
+frozen checkout and oracle were preserved. The trace, memory samples and
+controller manifest remain private. This was the only new inference trial.
+The unseen case and V2.3 are deferred until the acceptance gate passes.
+
+The focused suite passed 97 workspace, runtime and GitHub regression
+tests and four live OrbStack checks. Ruff and the diff check also passed.
+
 ## Version 2.1: model-directed investigation
 
 The `v1-prototype` tag preserves the accepted integrated prototype at

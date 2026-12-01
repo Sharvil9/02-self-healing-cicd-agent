@@ -352,7 +352,8 @@ Use `engineer` on an authorized local Git checkout. Authorize canonical
 Python source prefixes with `--write-root`. `--allow-create` and
 `--allow-delete` enable those file operations separately. The worker
 keeps candidate changes in its session and gives each edit or revert a
-new revision. Its report contains the trace and final diff.
+new revision with a bounded applied diff. Its report contains the trace,
+action outcomes, inference timings and final diff.
 
     uv run --locked self-healing-ci engineer /path/to/checkout \
         --write-root src/ --max-changed 12 --allow-create \
@@ -365,7 +366,13 @@ comparison. Place it and each fresh report in an existing owner-only
 directory outside Git. Protected pytest runs and the independent check
 both use the pinned OrbStack validator. The model sees public test
 evidence, and the independent check stays outside its context.
-Set the model turn and wall limits with `--turns` and `--seconds`.
+Set the session limits with `--turns`, `--seconds`, `--actions` and
+`--executions`. The deadline reserves up to 112 seconds per final
+sandbox check, including Docker control time, and 15 seconds for session
+cleanup. Baseline reproduction and inference also need time within
+the session limit. The 4K workspace profile defaults to mapped CPU
+weights. An operator can select partial offload with `--gpu-layers`
+on the local runner. The existing memory guard still applies.
 
 The existing GitHub commands accept the same workspace scope and budget.
 Use `--workspace-oracle` for GitHub publication and the autonomous worker.

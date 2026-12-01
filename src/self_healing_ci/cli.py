@@ -7,7 +7,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .fixture_baseline import main as run_fixture_baseline
-from .k2_runtime import DEFAULT_MODEL_FILE, DEFAULT_SERVER, K2_CONTEXT, K2_CONTEXTS
+from .k2_runtime import (
+    DEFAULT_MODEL_FILE,
+    DEFAULT_SERVER,
+    K2_CONTEXT,
+    K2_CONTEXTS,
+    MAX_WORKSPACE_GPU_LAYERS,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -45,6 +51,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     engineer.add_argument("--oracle", type=Path)
     engineer.add_argument("--llama-server", type=Path, default=DEFAULT_SERVER)
     engineer.add_argument("--model-file", type=Path, default=DEFAULT_MODEL_FILE)
+    engineer.add_argument("--actions", type=int, default=48, help="maximum dispatched tool actions")
+    engineer.add_argument("--executions", type=int, default=8, help="maximum isolated executions")
+    engineer.add_argument(
+        "--gpu-layers", type=int, choices=range(MAX_WORKSPACE_GPU_LAYERS + 1), default=0,
+        help="opt in to partial GPU offload; the default uses mapped CPU weights",
+    )
     evaluation = subparsers.add_parser(
         "evaluate", help="run a historical Ollama-contract evaluation with an explicit model"
     )
@@ -140,7 +152,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.repository, args.output, args.llama_server, args.model_file,
             oracle_path=args.oracle, roots=tuple(args.write_root), allow_create=args.allow_create,
             allow_delete=args.allow_delete, max_changed=args.max_changed,
-            turns=args.turns, seconds=args.seconds,
+            turns=args.turns, seconds=args.seconds, actions=args.actions,
+            executions=args.executions, gpu_layers=args.gpu_layers,
         )
     workspace = None
     if args.command in {"repair-github", "publish-github", "auto-github"}:

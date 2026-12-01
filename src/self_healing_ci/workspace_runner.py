@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .contracts import PatchCandidate
+from .engineering_session import EXECUTION_WALL_SECONDS
 from .github_checkpoint import _private_parent
 from .isolation import SandboxSpec, ValidationRequest, ValidationResult
 from .k2_runtime import K2RepairSession
@@ -32,7 +33,7 @@ def _validate_snapshot(
 ) -> ValidationResult:
     from .github_intake import VALIDATOR_IMAGE
 
-    wall_seconds = min(20, int(remaining - VALIDATION_CONTROL_SECONDS))
+    wall_seconds = min(EXECUTION_WALL_SECONDS, int(remaining - VALIDATION_CONTROL_SECONDS))
     if wall_seconds < 1:
         raise IsolationError("workspace deadline cannot reserve validation and cleanup")
     digest = hashlib.sha256(json.dumps(hashes(files), sort_keys=True).encode()).hexdigest()
@@ -132,6 +133,7 @@ def run_workspace(
     repository: Path, output: Path, server: Path, artifact: Path, *,
     oracle_path: Path | None, roots: tuple[str, ...], allow_create: bool,
     allow_delete: bool, max_changed: int, turns: int, seconds: int,
+    actions: int = 48, executions: int = 8, gpu_layers: int = 0,
 ) -> int:
     from .candidate_workspace import WorkspacePolicy
     from .engineering_session import EngineeringLimits, run_engineering
@@ -141,7 +143,7 @@ def run_workspace(
     policy = WorkspacePolicy(
         roots=roots, allow_create=allow_create, allow_delete=allow_delete, max_changed=max_changed,
     )
-    limits = EngineeringLimits(turns=turns, seconds=seconds)
+    limits = EngineeringLimits(turns=turns, seconds=seconds, tools=actions, executions=executions)
     original = read_snapshot(repository)
     history = LocalHistory(repository, original)
     verify_independent, oracle_sha = (
@@ -158,7 +160,10 @@ def run_workspace(
         runtime: dict = {}
         try:
             with _graceful_termination(), ExitStack() as resources:
-                session = K2RepairSession(resources, server, artifact, 4096, workspace_profile=True)
+                session = K2RepairSession(
+                    resources, server, artifact, 4096, workspace_profile=True,
+                    gpu_layers=gpu_layers,
+                )
                 runtime = session.metadata
                 report, final = run_engineering(
                     original, session, policy, engineering_verifier(history.head),
