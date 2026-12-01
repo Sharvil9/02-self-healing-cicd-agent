@@ -355,6 +355,13 @@ keeps candidate changes in its session and gives each edit or revert a
 new revision with a bounded applied diff. Its report contains the trace,
 action outcomes, inference timings and final diff.
 
+The first turn receives excerpts selected from failing tests, traceback
+locations, symbol references, local imports and available parent-commit
+changes. The model can inspect any authorized workspace path and chooses
+which repairs and checks to attempt. The prompt keeps the current diff
+and remaining failures visible. Repeating verification of the same red
+bytes returns the recorded result and requires progress in the same batch.
+
     uv run --locked self-healing-ci engineer /path/to/checkout \
         --write-root src/ --max-changed 12 --allow-create \
         --oracle /private/directory/oracle.json \
@@ -372,7 +379,9 @@ sandbox check, including Docker control time, and 15 seconds for session
 cleanup. Baseline reproduction and inference also need time within
 the session limit. The 4K workspace profile defaults to mapped CPU
 weights. An operator can select partial offload with `--gpu-layers`
-on the local runner. The existing memory guard still applies.
+on the local runner. The owned server reuses a matching prompt prefix
+inside its single authenticated session. Prompt cache persistence and
+context checkpoints stay disabled. The existing memory guard still applies.
 
 The existing GitHub commands accept the same workspace scope and budget.
 Use `--workspace-oracle` for GitHub publication and the autonomous worker.

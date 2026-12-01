@@ -48,6 +48,22 @@ class LocalHistory:
             raise ValueError("git blob exceeds investigation limit")
         return self._git("cat-file", "blob", spec)
 
+    def changed_paths(self) -> tuple[str, ...]:
+        """Return snapshot paths changed against a sole parent, without reading its content."""
+        try:
+            parentage = self._git("rev-list", "--parents", "-n", "1", self.head, "--").split()
+            if len(parentage) != 2 or not re.fullmatch(rb"[0-9a-f]{40}", parentage[1]):
+                return ()
+            changed = self._git(
+                "diff-tree", "--no-commit-id", "--no-ext-diff", "--no-renames", "--name-only",
+                "-r", "-z", os.fsdecode(parentage[1]), self.head, "--",
+                *(f":(literal){path}" for path in self.snapshot),
+            )
+        except subprocess.SubprocessError:
+            return ()
+        paths = {os.fsdecode(path) for path in changed.split(b"\0")}
+        return tuple(sorted(paths & self.snapshot.keys()))
+
     def __call__(self, path: str | None) -> object:
         try:
             if path is None:

@@ -355,12 +355,26 @@ remain available. The trace distinguishes useful, redundant and rejected
 actions. Revisiting identical candidate bytes does not reset the
 non-progress limit.
 
+The initial prompt selects bounded source excerpts using observed pytest
+failures, source locations, referenced symbols, and up to two local
+import hops. In a local checkout it also uses changed paths from the
+immutable HEAD and sole parent when available. Selection yields source
+evidence. The model chooses where to investigate and which edits to make.
+The working diff, latest failure revision and recent hypotheses accompany
+later turns. A previously red candidate state returns cached test evidence.
+A batch that merely repeats a red verification without gathering new
+evidence or changing the candidate cannot request another model turn.
+
 Inference and selected-test diagnostics leave time for the final tests
 and the oracle when configured. Diagnostics also leave execution slots
 for both checks. The workspace uses the established 4K K2 context and
 mapped CPU weights by default. The local runner can opt in to bounded
 partial GPU offload. Health, memory-pressure and termination guards
-apply to both profiles.
+apply to both profiles. The owned loopback server has one authenticated
+slot and reuses only the matching token prefix in its existing KV storage.
+The workspace disables slot endpoints, idle-slot caching and
+context checkpoints. Reports record actual cached-token counts when
+available.
 
 Full protected tests must pass with the original test count. The private
 behavioral oracle runs in its own isolated container. Its expected

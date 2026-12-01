@@ -110,7 +110,8 @@ class K2RepairSession:
             key_file.touch(mode=0o600, exist_ok=False)
             key_file.write_text(self.key + "\n", encoding="ascii")
             workspace_options = (
-                ["--no-kv-offload", "--no-repack", "--cache-ram", "0", "--ctx-checkpoints", "0"]
+                ["--no-kv-offload", "--no-repack", "--cache-ram", "0", "--ctx-checkpoints", "0",
+                 "--no-cache-idle-slots", "--no-slots"]
                 if self.workspace_profile else []
             )
             if self.workspace_profile and self.gpu_layers == 0:
@@ -138,7 +139,8 @@ class K2RepairSession:
         self.metadata.update(runtime_build=LLAMA_BUILD, artifact_sha256=K2_SHA256, reaped=False)
         if self.workspace_profile:
             self.metadata.update(
-                prompt_cache_mib=0, context_checkpoints=0, reasoning_budget=256,
+                prompt_cache_mib=0, context_checkpoints=0, session_prefix_reuse=True,
+                reasoning_budget=256,
                 batch_size=128, microbatch_size=32, offloaded_layers=self.gpu_layers,
                 memory_pressure_samples={"normal": 0, "warning": 0, "critical": 0},
             )
@@ -217,9 +219,12 @@ class K2RepairSession:
             raise LlamaInfrastructureError("investigation deadline reached")
         if self.process is None:
             self._start()
-        timeout = min(180, deadline - time.monotonic())
+        timeout = min(300 if self.workspace_profile else 180, deadline - time.monotonic())
         if self.stop.is_set() or self.process.poll() is not None or timeout < 1:
             raise LlamaInfrastructureError(self.interruption or "investigation deadline reached")
+        if self.workspace_profile:
+            # This server and its only slot are owned by one authenticated repair session.
+            request = {**request, "cache_prompt": True, "id_slot": 0, "n_cache_reuse": 0}
         self.metadata["requests"].append({
             "effort": request.get("chat_template_kwargs", {}).get("reasoning_effort", "low"),
             "max_tokens": request["max_tokens"], "deadline_seconds": timeout,

@@ -168,6 +168,7 @@ def run_workspace(
                 report, final = run_engineering(
                     original, session, policy, engineering_verifier(history.head),
                     verify_independent=verify_independent, limits=limits,
+                    commit_changes=history.changed_paths(),
                 )
         except KeyboardInterrupt:
             report["outcome"] = "interrupted"

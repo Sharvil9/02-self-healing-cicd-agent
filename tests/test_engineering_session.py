@@ -142,7 +142,7 @@ def test_edit_keeps_unrelated_evidence_and_rejects_reapplying_current_bytes():
         ("imports", 1),
     ]
     assert current["latest_change"]["applied_changes"] == [{"path": SRC, "kind": "modified"}]
-    assert "+    return (x + 1) * 100\n" in current["latest_change"]["diff"]
+    assert "+    return (x + 1) * 100\n" in current["candidate_diff"]
     assert current["latest_change"]["from_revision"] == 0
     assert current["latest_change"]["revision"] == 1
     repeated = report["trace"][2]["events"][0]
@@ -168,3 +168,56 @@ def test_inference_and_diagnostics_leave_time_and_slots_for_both_gates():
     assert oracle.call_args.args[1] >= EXECUTION_RESERVE_SECONDS
     assert "diagnostic budget reserved" in report["trace"][0]["events"][0]["error"]
     assert session.investigate.call_args.args[1] < 450 - 2 * EXECUTION_RESERVE_SECONDS
+
+
+def test_initial_evidence_is_bounded_and_unchanged_red_cannot_buy_another_turn():
+    files = SOURCES | {
+        TEST: b"from convert import convert\n\ndef test_units():\n    assert convert(0) == 0\n",
+        "src/rules.py": b"LIMIT = 10\n",
+        "src/unrelated.py": b"PRIVATE_SENTINEL = 1\n",
+    }
+    session = model(
+        [event("edit", revision=0, changes=[change(SRC, "x + 1", "x + 2")]), event("verify")],
+        [event("verify"), event("read", path=TEST, start=1, count=4)],
+    )
+    oracle = Mock()
+    validate = Mock(return_value=RED)
+    report, final = run_engineering(
+        files, session, WorkspacePolicy(), validate, verify_independent=oracle,
+        commit_changes=("src/rules.py", ".git/config"),
+    )
+    assert final is None and session.investigate.call_count == 2
+    assert validate.call_count == 2
+    oracle.assert_not_called()
+    first, second = (json.loads(call.args[0]["messages"][1]["content"])
+                     for call in session.investigate.call_args_list)
+    assert list(first["initial_source_at_revision_0"]) == [
+        f"{TEST}:1", f"{SRC}:1", "src/rules.py:1",
+    ]
+    assert first["parent_commit_changed_paths"] == ["src/rules.py"]
+    assert f"{SRC}:1" not in second["initial_source_at_revision_0"]
+    assert "x + 2" in second["candidate_diff"] and second["verification"]["status"] == "red"
+    assert second["verification"]["remaining_failures"]["counts"] == {"failed": 1, "passed": 0}
+    assert second["recent_hypotheses"] == ["Check conversion"]
+    assert report["reason"] == "unchanged red verification requires meaningful progress"
+    duplicate, read = report["trace"][1]["events"]
+    assert duplicate["verification_reused"] and "test_units" in duplicate["result"]
+    assert duplicate["disposition"] == read["disposition"] == "redundant"
+
+
+def test_cached_red_can_be_followed_by_revision_and_fresh_verification_in_the_same_batch():
+    session = model(
+        [event("edit", revision=0, changes=[change(SRC, "x + 1", "x + 2")]), event("verify")],
+        [event("verify"), event("edit", revision=1, changes=[change(SRC, "x + 2", "x")]),
+         event("verify")],
+    )
+    oracle = Mock(return_value=GREEN)
+    validate = Mock(side_effect=[RED, RED, GREEN])
+    report, final = run_engineering(
+        SOURCES, session, WorkspacePolicy(), validate, verify_independent=oracle,
+    )
+    assert final[SRC] == b"def convert(x):\n    return x\n"
+    assert report["outcome"] == "verified" and report["validation_revision"] == 2
+    assert report["trace"][1]["events"][0]["verification_reused"]
+    assert validate.call_count == 3
+    oracle.assert_called_once()

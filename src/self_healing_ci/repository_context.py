@@ -157,12 +157,14 @@ class RepositoryContext:
         return tuple(hits)
 
     def select(
-        self, failure_log: str, *, max_bytes: int = 12_000, max_files: int = 8
+        self, failure_log: str, *, max_bytes: int = 12_000, max_files: int = 8,
+        changed_paths: tuple[str, ...] | None = None,
     ) -> tuple[ContextExcerpt, ...]:
         """Rank failed paths, imported modules and referenced definitions first.
 
         The byte budget covers UTF-8 excerpt text and paths. Prompt serialization
-        and message overhead belong to the caller.
+        and message overhead belong to the caller. Supplying changed paths enables
+        workspace selection, which skips unrelated files and follows local imports.
         """
         if not isinstance(failure_log, str):
             raise ValueError("context selection requires a text failure log")
@@ -208,7 +210,15 @@ class RepositoryContext:
                 for node in ast.walk(scope):
                     if name := _called_symbol(node):
                         symbols.add(name)
-            ranking[path] = (3, number)
+            ranking[path] = (5 if changed_paths is not None else 3, number)
+
+        direct: set[str] = set()
+        indirect: set[str] = set()
+        if changed_paths is not None:
+            direct = {target for path in locations for item in self.imports(path)
+                      for target in item["local"]}
+            indirect = {target for path in direct for item in self.imports(path)
+                        for target in item["local"]}
 
         for path in self._lines.keys() - ranking.keys():
             module = path.removeprefix("src/").removesuffix(".py").removesuffix("/__init__")
@@ -223,14 +233,27 @@ class RepositoryContext:
                 ),
                 0,
             ) if tree is not None else 0
-            ranking[path] = (2 if is_imported else int(bool(line)), line)
+            priority = 2 if is_imported else int(bool(line))
+            if changed_paths is not None:
+                priority = (
+                    4 if path in direct or is_imported else
+                    3 if line else 2 if path in indirect else 0
+                )
+                priority = max(priority, 2 if path in changed_paths else 0)
+                if not priority:
+                    continue
+            ranking[path] = (priority, line)
 
         selected: list[ContextExcerpt] = []
         remaining = max_bytes
         for path in sorted(ranking, key=lambda name: (-ranking[name][0], name)):
             number = ranking[path][1]
             budget = min(_MAX_READ_BYTES, remaining - len(path))
-            hit = self._excerpt(path, 1, _MAX_READ_LINES, budget)
+            if changed_paths is None:
+                hit = self._excerpt(path, 1, _MAX_READ_LINES, budget)
+            else:
+                budget = min(700, budget)
+                hit = self._excerpt(path, max(1, number - 8), 24, budget)
             if number and (hit is None or number > hit.end_line):
                 hit = self._excerpt(path, max(1, number - 16), 40, budget)
                 if hit is None or number > hit.end_line:

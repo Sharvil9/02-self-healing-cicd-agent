@@ -84,6 +84,40 @@ The unseen case and V2.3 are deferred until the acceptance gate passes.
 The focused suite passed 97 workspace, runtime and GitHub regression
 tests and four live OrbStack checks. Ruff and the diff check also passed.
 
+### V2.2 intelligence efficiency decision gate
+
+Workspace sessions now start with a bounded evidence packet selected
+from observed pytest failures, file locations, symbols, imports and
+available parent-commit changes. The owned K2 server reuses the matching
+prompt prefix within its one authenticated slot. Idle-slot caching,
+context checkpoints, slot endpoints and context shifting stay disabled.
+A repeated verification of identical red bytes returns the recorded
+result. A redundant batch then ends the session.
+
+The one frozen trial used the same 4K artifact and 16-layer Metal
+profile with a 1,800-second bound. Initial evidence included the failing
+tests, public entry point, decoder and planner. Across seven completed
+turns the runtime reused 6,021 of 10,329 input tokens, leaving 4,308
+tokens to process in 288.2 seconds. Generation took 222.8 seconds.
+All 260 guard samples were normal, sampled swap held at 940 MiB, and
+owned server RSS peaked at 7,979 MiB. The runtime was reaped.
+
+The model again edited lane selection only. The original and candidate
+both had two failed and six passed protected tests. The model requested
+verification of the same red bytes, ending the session after 530.4
+seconds with time still available. Seven actions were useful and seven
+were redundant. The 24-case oracle remained pending. The original
+checkout, oracle and historical evidence were preserved.
+
+**The V2.2 acceptance gate remains open.** Prompt reuse reduced
+processing, and generation remained slow. The decisive failure was
+the model's omission of decoding and its failure to act on the new
+test evidence. Keep K2 as the local reference and supplement it with a
+stronger coding reasoner before considering a replacement for the
+pinned runtime. This ends the K2 tuning cycle. The unseen case and V2.3
+remain gated. The focused suite passed 105 tests. A temporary Git
+fixture verified snapshot-scoped parent change detection.
+
 ## Version 2.1: model-directed investigation
 
 The `v1-prototype` tag preserves the accepted integrated prototype at

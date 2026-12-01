@@ -1,4 +1,5 @@
 import hashlib
+import json
 import subprocess
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -102,10 +103,33 @@ def test_workspace_profile_bounds_cache_and_retains_the_pressure_monitor(install
             assert args[args.index(option) + 1] == value
         assert ("--device" in args) is (layers == 0)
         assert "--no-kv-offload" in args and "--no-repack" in args
+        assert "--no-slots" in args and "--no-cache-idle-slots" in args
         assert session.monitor.is_alive()
     assert session.metadata["reaped"] is True
     assert session.metadata["offloaded_layers"] == layers
     assert sum(session.metadata["memory_pressure_samples"].values()) >= 1
+
+
+def test_prefix_reuse_is_scoped_to_one_workspace_slot(installed, monkeypatch):
+    server, artifact, _, _, _ = installed
+    backend = Mock()
+    backend.request.return_value = ("{}", 0.1)
+    monkeypatch.setattr(runtime, "LlamaCppBackend", Mock(return_value=backend))
+    original = {"messages": [], "max_tokens": 50, "cache_prompt": False}
+    for workspace in (False, True):
+        with ExitStack() as resources:
+            session = runtime.K2RepairSession(
+                resources, server, artifact, context=4096, workspace_profile=workspace,
+            )
+            session.investigate(original, 320)
+        body, timeout = backend.request.call_args.args
+        request = json.loads(body)
+        if workspace:
+            assert request == original | {"cache_prompt": True, "id_slot": 0, "n_cache_reuse": 0}
+            assert session.metadata["session_prefix_reuse"] is True and timeout == 300
+        else:
+            assert request == original and timeout == 180
+        assert session.metadata["reaped"] is True
 
 
 @pytest.mark.parametrize("context", [4096, 16384])
