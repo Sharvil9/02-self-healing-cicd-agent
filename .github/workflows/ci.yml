@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUN_SANDBOX_TESTS: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.5"
+          python-version: "3.14.7"
+          enable-cache: false
+      - name: Sync locked dependencies
+        run: uv sync --locked --all-groups
+      - name: Run pytest
+        run: uv run --locked pytest
+      - name: Run Ruff
+        run: uv run --locked ruff check .
+      - name: Build wheel and source distribution
+        run: uv build

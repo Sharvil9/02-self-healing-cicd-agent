@@ -17,7 +17,7 @@ from .contracts import PatchCandidate
 from .engineering_session import EXECUTION_WALL_SECONDS
 from .github_checkpoint import _private_parent
 from .isolation import SandboxSpec, ValidationRequest, ValidationResult
-from .k2_runtime import GPTOSSWorkspaceSession, K2RepairSession
+from .k2_runtime import GPT_OSS_CONTEXT, GPTOSSWorkspaceSession, K2RepairSession
 from .llama_model import GPT_OSS_MODEL, K2_MODEL
 from .model import ModelError, _load_json
 from .repair import CI_PYTEST, VALIDATION_CONTROL_SECONDS
@@ -136,6 +136,7 @@ def run_workspace(
     allow_delete: bool, max_changed: int, turns: int, seconds: int,
     actions: int = 48, executions: int = 8, gpu_layers: int = 0,
     model: str = K2_MODEL, reasoning_effort: str = "medium",
+    gpt_oss_context: int = GPT_OSS_CONTEXT, gpt_oss_device_kv: bool = True,
 ) -> int:
     from .candidate_workspace import WorkspacePolicy
     from .engineering_session import EngineeringLimits, run_engineering
@@ -167,7 +168,8 @@ def run_workspace(
                 session = (
                     GPTOSSWorkspaceSession(
                         resources, server, artifact, gpu_layers=gpu_layers,
-                        reasoning_effort=reasoning_effort,
+                        reasoning_effort=reasoning_effort, context=gpt_oss_context,
+                        device_kv=gpt_oss_device_kv,
                     ) if model == GPT_OSS_MODEL else K2RepairSession(
                         resources, server, artifact, 4096, workspace_profile=True,
                         gpu_layers=gpu_layers,

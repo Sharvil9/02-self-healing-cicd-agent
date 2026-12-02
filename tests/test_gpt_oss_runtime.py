@@ -50,7 +50,10 @@ def _response(*, final):
     })
 
 
-def test_workspace_uses_harmony_and_dispatches_only_the_final_batch(installed, monkeypatch):
+@pytest.mark.parametrize(("context", "device_kv"), [(8192, True), (4096, False)])
+def test_workspace_uses_harmony_and_dispatches_only_the_final_batch(
+    installed, monkeypatch, context, device_kv,
+):
     server, artifact, launch, process = installed
     backend = Mock()
     final = {"note": "Finished", "actions": [{"action": "stop", "args": {}}]}
@@ -69,13 +72,15 @@ def test_workspace_uses_harmony_and_dispatches_only_the_final_batch(installed, m
     with ExitStack() as resources:
         session = runtime.GPTOSSWorkspaceSession(
             resources, server, artifact, gpu_layers=16, reasoning_effort="high",
+            context=context, device_kv=device_kv,
         )
         launch.assert_not_called()
         report, candidate = run_engineering(files, session, WorkspacePolicy(), validator)
 
         command = launch.call_args.args[0]
-        assert command[command.index("--ctx-size") + 1] == "8192"
+        assert command[command.index("--ctx-size") + 1] == str(context)
         assert command[command.index("--gpu-layers") + 1] == "16"
+        assert ("--no-kv-offload" in command) is not device_kv
         assert command[command.index("--parallel") + 1] == "1"
         assert "--jinja" in command and "--offline" in command and "--no-context-shift" in command
         if "--reasoning-budget" in command:
@@ -86,7 +91,7 @@ def test_workspace_uses_harmony_and_dispatches_only_the_final_batch(installed, m
         assert request["model"] == MODEL
         assert [message["role"] for message in request["messages"]] == ["developer", "user"]
         assert request["reasoning_effort"] == "high" and request["reasoning_format"] == "auto"
-        assert request["max_tokens"] == 4096
+        assert request["max_tokens"] == context // 2
         assert request["cache_prompt"] is True and request["id_slot"] == 0
         assert request["response_format"]["type"] == "json_schema"
         user_message = request["messages"][1]["content"]
@@ -99,6 +104,7 @@ def test_workspace_uses_harmony_and_dispatches_only_the_final_batch(installed, m
     backend.request.assert_called_once()
     process.terminate.assert_called_once()
     assert session.metadata["reaped"] is True
+    assert session.metadata["device_kv"] is device_kv
 
 
 def test_harmony_analysis_alone_cannot_be_used_as_the_action_batch():

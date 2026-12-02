@@ -11,6 +11,8 @@ from .k2_runtime import (
     DEFAULT_GPT_OSS_FILE,
     DEFAULT_MODEL_FILE,
     DEFAULT_SERVER,
+    GPT_OSS_CONTEXT,
+    GPT_OSS_CONTEXTS,
     K2_CONTEXT,
     K2_CONTEXTS,
     MAX_WORKSPACE_GPU_LAYERS,
@@ -56,6 +58,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     engineer.add_argument("--model-file", type=Path, help="local pinned GGUF for the chosen model")
     engineer.add_argument("--reasoning-effort", choices=("low", "medium", "high"),
                           help="GPT-OSS Harmony effort (default: medium)")
+    engineer.add_argument("--context-tokens", type=int, choices=GPT_OSS_CONTEXTS,
+                          help="GPT-OSS context (default: 8192)")
+    engineer.add_argument("--kv-cache", choices=("host", "device"),
+                          help="GPT-OSS KV cache location with GPU offload (default: device)")
     engineer.add_argument("--actions", type=int, default=48, help="maximum dispatched tool actions")
     engineer.add_argument("--executions", type=int, default=8, help="maximum isolated executions")
     engineer.add_argument(
@@ -156,6 +162,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         using_gpt_oss = args.model == GPT_OSS_MODEL
         if not using_gpt_oss and args.reasoning_effort is not None:
             parser.error("--reasoning-effort requires the GPT-OSS workspace model")
+        if not using_gpt_oss and (args.context_tokens is not None or args.kv_cache is not None):
+            parser.error("--context-tokens and --kv-cache require the GPT-OSS workspace model")
         default_artifact = DEFAULT_GPT_OSS_FILE if using_gpt_oss else DEFAULT_MODEL_FILE
         default_layers = MAX_WORKSPACE_GPU_LAYERS if using_gpt_oss else 0
         artifact = args.model_file or default_artifact
@@ -167,6 +175,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             turns=args.turns, seconds=args.seconds, actions=args.actions,
             executions=args.executions, gpu_layers=gpu_layers, model=args.model,
             reasoning_effort=args.reasoning_effort or "medium",
+            gpt_oss_context=args.context_tokens or GPT_OSS_CONTEXT,
+            gpt_oss_device_kv=args.kv_cache != "host",
         )
     workspace = None
     if args.command in {"repair-github", "publish-github", "auto-github"}:

@@ -369,8 +369,9 @@ Inference and selected-test diagnostics leave time for the final tests
 and the oracle when configured. Diagnostics also leave execution slots
 for both checks. The historical K2 workspace uses the established 4K context
 and mapped CPU weights by default. The local runner also supports the pinned
-GPT-OSS-20B MXFP4 artifact at 8K with bounded Metal layers and configurable
-Harmony effort. The controller validates the same action schema regardless
+GPT-OSS-20B MXFP4 artifact at 4K or 8K with bounded Metal layers,
+configurable host or device KV placement and configurable Harmony effort.
+The controller validates the same action schema regardless
 of the backend. GPT-OSS uses the embedded Harmony template, keeps untrusted
 evidence inside the user message, and admits typed JSON from the final
 channel only. Shared health, memory-pressure and termination guards

@@ -29,6 +29,8 @@ DEFAULT_MODEL_FILE = Path.home() / "K2-Horizon-7B-Q8_0.gguf"
 GPT_OSS_REVISION = "41e8a94d15d62070b36cf4553a0250717ecf46b8"
 GPT_OSS_SHA256 = "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901"
 GPT_OSS_BYTES = 12_109_566_624
+GPT_OSS_CONTEXT = 8192
+GPT_OSS_CONTEXTS = (4096, GPT_OSS_CONTEXT)
 DEFAULT_GPT_OSS_FILE = Path.home() / ".cache/project02/gpt-oss-20b/gpt-oss-20b-MXFP4.gguf"
 
 
@@ -59,11 +61,11 @@ class _PinnedLlamaSession:
 
     model: str
     reasoning_format: str
-    workspace_device_kv = False
 
     def __init__(
         self, resources: ExitStack, server: Path, artifact: Path, context: int,
         *, workspace_profile: bool, gpu_layers: int, reasoning_budget: int,
+        device_kv: bool = False,
     ) -> None:
         if (
             type(gpu_layers) is not int or not 0 <= gpu_layers <= MAX_WORKSPACE_GPU_LAYERS
@@ -76,6 +78,7 @@ class _PinnedLlamaSession:
         self.context = context
         self.workspace_profile = workspace_profile
         self.gpu_layers = gpu_layers
+        self.device_kv = bool(device_kv and gpu_layers)
         self.reasoning_budget = reasoning_budget
         self.process: subprocess.Popen | None = None
         self.monitor: threading.Thread | None = None
@@ -119,7 +122,7 @@ class _PinnedLlamaSession:
                  "--no-cache-idle-slots", "--no-slots"]
                 if self.workspace_profile else []
             )
-            if self.workspace_profile and not (self.workspace_device_kv and self.gpu_layers):
+            if self.workspace_profile and not self.device_kv:
                 workspace_options.append("--no-kv-offload")
             if self.workspace_profile and self.gpu_layers == 0:
                 workspace_options.extend(["--device", "none"])
@@ -148,7 +151,7 @@ class _PinnedLlamaSession:
             self.metadata.update(
                 prompt_cache_mib=0, context_checkpoints=0, session_prefix_reuse=True,
                 reasoning_budget=self.reasoning_budget,
-                device_kv=bool(self.workspace_device_kv and self.gpu_layers),
+                device_kv=self.device_kv,
                 batch_size=128, microbatch_size=32, offloaded_layers=self.gpu_layers,
                 memory_pressure_samples={"normal": 0, "warning": 0, "critical": 0},
             )
@@ -222,10 +225,15 @@ class _PinnedLlamaSession:
             "effort": request.get("reasoning_effort", template_effort),
             "max_tokens": request["max_tokens"], "deadline_seconds": timeout,
         })
-        reply = LlamaCppBackend(
-            port=self.port, api_key=self.key, model=self.model,
-            timeout_seconds=timeout, max_tokens=request["max_tokens"],
-        ).request(json.dumps(request, ensure_ascii=False), timeout)
+        try:
+            reply = LlamaCppBackend(
+                port=self.port, api_key=self.key, model=self.model,
+                timeout_seconds=timeout, max_tokens=request["max_tokens"],
+            ).request(json.dumps(request, ensure_ascii=False), timeout)
+        except LlamaInfrastructureError:
+            if self.interruption:
+                raise LlamaInfrastructureError(self.interruption) from None
+            raise
         if self.stop.is_set() or self.process.poll() is not None:
             raise LlamaInfrastructureError(self.interruption or f"local {self.model} exited")
         return reply
@@ -286,17 +294,21 @@ class GPTOSSWorkspaceSession(_PinnedLlamaSession):
 
     model = GPT_OSS_MODEL
     reasoning_format = "auto"
-    workspace_device_kv = True
 
     def __init__(
         self, resources: ExitStack, server: Path, artifact: Path,
         *, gpu_layers: int = MAX_WORKSPACE_GPU_LAYERS, reasoning_effort: str = "medium",
+        context: int = GPT_OSS_CONTEXT, device_kv: bool = True,
     ) -> None:
         if reasoning_effort not in ("low", "medium", "high"):
             raise ValueError("GPT-OSS reasoning effort must be low, medium, or high")
+        if type(context) is not int or context not in GPT_OSS_CONTEXTS:
+            raise ValueError("GPT-OSS workspace context must be 4096 or 8192 tokens")
+        if type(device_kv) is not bool:
+            raise ValueError("GPT-OSS KV placement must be a boolean")
         super().__init__(
-            resources, server, artifact, 8192, workspace_profile=True,
-            gpu_layers=gpu_layers, reasoning_budget=-1,
+            resources, server, artifact, context, workspace_profile=True,
+            gpu_layers=gpu_layers, reasoning_budget=-1, device_kv=device_kv,
         )
         self.effort = reasoning_effort
         self.metadata["artifact_revision"] = GPT_OSS_REVISION
@@ -313,5 +325,5 @@ class GPTOSSWorkspaceSession(_PinnedLlamaSession):
         return super().investigate({
             **request, "messages": messages, "reasoning_effort": self.effort,
             "reasoning_format": self.reasoning_format,
-            "max_tokens": 4096, "temperature": 1.0, "top_p": 1.0, "seed": 208,
+            "max_tokens": self.context // 2, "temperature": 1.0, "top_p": 1.0, "seed": 208,
         }, remaining)

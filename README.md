@@ -1,5 +1,7 @@
 # Self-Healing CI/CD Agent
 
+[Current capabilities and verification status](CAPABILITIES.md)
+
 This agent investigates failed Python CI runs, proposes minimal repairs, and
 validates them in isolation. M03 demonstrated read-only GitHub Actions intake
 and a genuine K2-Horizon repair on an authorized private repository. M04
@@ -387,9 +389,11 @@ The local `engineer` command also accepts `--model gpt-oss-20b-mxfp4`.
 Supply a local GGUF with `--model-file` or place it in the project model
 cache under `gpt-oss-20b/gpt-oss-20b-MXFP4.gguf`. The runner checks the
 artifact against [the pinned ggml-org revision](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/tree/41e8a94d15d62070b36cf4553a0250717ecf46b8).
-This profile uses an 8K context and defaults to medium reasoning effort.
-Set `--reasoning-effort` to `low`, `medium`, or `high` to control Harmony
-reasoning. The same typed actions and verifier gates apply to both models.
+Set GPT-OSS context with `--context-tokens` (4096 or 8192) and Harmony
+effort with `--reasoning-effort` (`low`, `medium`, or `high`).
+The recovery profile uses `--context-tokens 8192 --reasoning-effort medium
+--gpu-layers 12 --kv-cache host`. It completed a guarded Harmony smoke
+test. The same typed actions and verifier gates apply to both models.
 
 The existing GitHub commands accept the same workspace scope and budget.
 Use `--workspace-oracle` for GitHub publication and the autonomous worker.

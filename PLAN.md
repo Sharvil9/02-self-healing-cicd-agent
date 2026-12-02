@@ -158,6 +158,26 @@ protected verification. GPT-OSS repair correctness and generation
 latency remain unmeasured. The private reports and frozen inputs were
 preserved. Model selection, unseen acceptance and V2.3 remain gated.
 
+### GPT-OSS runtime recovery and repository CI
+
+The recovery profile halves the requested Metal layers from 24 to 12
+and keeps the KV cache on the host. It retains 8K context, medium
+Harmony effort and the 4,096-token completion allowance. GPT-OSS
+context, layer offload and cache placement are configurable. The
+memory watchdog retains its existing thresholds.
+
+The guarded smoke test completed one Harmony action response on the
+pinned artifact and runtime. The 102-token prompt processed at 10.9
+tokens per second, and 116 generated tokens completed at 11.9 tokens
+per second. The response took 19.1 seconds. All 13 watchdog samples
+were normal, swap held at 1,497 MiB, and the owned server was reaped.
+The smoke test exercises the inference path. The protected pytest and
+private oracle gates still govern autonomous repair acceptance.
+
+Repository CI now runs locked sync, pytest, Ruff and package builds with
+read-only repository permissions and commit-pinned actions. Live Docker
+enforcement and model evaluation remain separate opt-in checks.
+
 ## Version 2.1: model-directed investigation
 
 The `v1-prototype` tag preserves the accepted integrated prototype at
