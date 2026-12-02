@@ -178,6 +178,26 @@ Repository CI now runs locked sync, pytest, Ruff and package builds with
 read-only repository permissions and commit-pinned actions. Live Docker
 enforcement and model evaluation remain separate opt-in checks.
 
+The frozen trial with the recovery profile reproduced two failed and
+six passing protected tests using the pinned validator. Seven model
+responses completed. Two violated the action or note bounds. The
+five accepted batches dispatched eight exploration actions, three of
+which were redundant. The eighth request reached its 300-second
+deadline, ending the session after 1,110.3 seconds at revision zero.
+Protected candidate verification and the oracle remained pending.
+The five accepted batches averaged 25.0 prompt tokens and 11.1 generated
+tokens per second, with zero cached prompt tokens reported.
+
+All 546 watchdog samples were normal. Swap held at 1,497 MiB, peak
+sampled server RSS was 11,217 MiB, and the owned runtime was reaped.
+The frozen checkout and oracle matched their original hashes. The
+remaining blocker was an inference deadline after exploration without
+an edit. The unseen case and V2.3 remain gated.
+
+The first [hosted CI run](https://github.com/Sharvil9/02-self-healing-cicd-agent/actions/runs/46934681270)
+passed locked sync, Ruff, pytest with 526 passing and 13 skipped, and
+wheel and source distribution builds.
+
 ## Version 2.1: model-directed investigation
 
 The `v1-prototype` tag preserves the accepted integrated prototype at

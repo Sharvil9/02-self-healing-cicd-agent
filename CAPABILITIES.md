@@ -26,7 +26,8 @@ These live demonstrations used an authorized private repository.
   unchanged, and workspace publication requires a separate approved oracle.
 - K2 provides historical V2.2 evaluation evidence. The pinned GPT-OSS-20B
   backend completed a guarded Harmony action smoke test with 8K context,
-  12 Metal layers and a host KV cache.
+  12 Metal layers and a host KV cache. The frozen repair trial ended at an
+  inference deadline before a candidate was produced.
   V2.2 autonomous repair acceptance remains open, and V2.3 stays gated.
   [V2.2 evidence](PLAN.md#version-22-revisioned-engineering-workspace)
 
@@ -45,4 +46,5 @@ repair remain outside the supported target scope. [Specification](SPEC.md)
 Repository CI runs locked sync, pytest, Ruff, and package builds. Live Docker
 enforcement and local model evaluation are separate opt-in checks.
 [CI workflow](.github/workflows/ci.yml) ·
+[Verified hosted run](https://github.com/Sharvil9/02-self-healing-cicd-agent/actions/runs/46934681270) ·
 [Local checks and sandbox opt-in](README.md#local-setup-and-checks)
