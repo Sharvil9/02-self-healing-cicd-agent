@@ -1,4 +1,4 @@
-"""Owned, bounded K2 process for the authenticated M03 repair path."""
+"""Owned llama.cpp sessions for the baseline and workspace evaluation models."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .contracts import FailureEvidence
-from .llama_model import K2_MODEL, LlamaCppBackend, LlamaInfrastructureError
+from .llama_model import GPT_OSS_MODEL, K2_MODEL, LlamaCppBackend, LlamaInfrastructureError
 
 K2_SHA256 = "5a98a289aba5c8c99ef05c9261287f19e8f586fd679bab45b632eb86b47809bf"
 K2_BYTES = 9_573_964_160
@@ -26,6 +26,10 @@ LLAMA_BUILD = 12823
 LLAMA_VERSION = "version: 1.1.0-dev (build 12823, commit 3ab385146)"
 DEFAULT_SERVER = Path.home() / ".cache/project02/llama-b12823/llama-b12823/llama-server"
 DEFAULT_MODEL_FILE = Path.home() / "K2-Horizon-7B-Q8_0.gguf"
+GPT_OSS_REVISION = "41e8a94d15d62070b36cf4553a0250717ecf46b8"
+GPT_OSS_SHA256 = "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901"
+GPT_OSS_BYTES = 12_109_566_624
+DEFAULT_GPT_OSS_FILE = Path.home() / ".cache/project02/gpt-oss-20b/gpt-oss-20b-MXFP4.gguf"
 
 
 def _pressure() -> int:
@@ -50,20 +54,17 @@ def _ready(port: int, key: str) -> bool:
         connection.close()
 
 
-class K2RepairSession:
-    """Start inference lazily after the controller corroborates the remote failure."""
+class _PinnedLlamaSession:
+    """Own one loopback process and its health, memory and cleanup boundaries."""
 
-    model = K2_MODEL
+    model: str
+    reasoning_format: str
+    workspace_device_kv = False
 
     def __init__(
-        self, resources: ExitStack, server: Path, artifact: Path, context: int = K2_CONTEXT,
-        *,
-        function_body: bool = False,
-        workspace_profile: bool = False,
-        gpu_layers: int = 0,
+        self, resources: ExitStack, server: Path, artifact: Path, context: int,
+        *, workspace_profile: bool, gpu_layers: int, reasoning_budget: int,
     ) -> None:
-        if type(context) is not int or context not in K2_CONTEXTS:
-            raise ValueError("M03 requires a previously verified K2 context")
         if (
             type(gpu_layers) is not int or not 0 <= gpu_layers <= MAX_WORKSPACE_GPU_LAYERS
             or (gpu_layers and not workspace_profile)
@@ -73,16 +74,20 @@ class K2RepairSession:
         self.server = server
         self.artifact = artifact
         self.context = context
-        self.function_body = function_body
         self.workspace_profile = workspace_profile
         self.gpu_layers = gpu_layers
+        self.reasoning_budget = reasoning_budget
         self.process: subprocess.Popen | None = None
         self.monitor: threading.Thread | None = None
         self.metadata: dict = {"context_tokens": context, "requests": []}
         self.stop = threading.Event()
         self.interruption: str | None = None
 
+    def _artifact_pin(self) -> tuple[int, str]:
+        raise NotImplementedError
+
     def _start(self) -> None:
+        pinned_size, pinned_hash = self._artifact_pin()
         try:
             server = self.server.resolve(strict=True)
             artifact = self.artifact.resolve(strict=True)
@@ -91,29 +96,31 @@ class K2RepairSession:
                 check=True, env={}, stdin=subprocess.DEVNULL,
             )
             if LLAMA_VERSION not in (version.stdout + "\n" + version.stderr).splitlines():
-                raise LlamaInfrastructureError("M03 requires the pinned llama.cpp b12823 release")
-            if not artifact.is_file() or artifact.stat().st_size != K2_BYTES:
-                raise LlamaInfrastructureError("M03 K2 artifact does not match its pinned size")
+                raise LlamaInfrastructureError("inference requires pinned llama.cpp b12823")
+            if not artifact.is_file() or artifact.stat().st_size != pinned_size:
+                raise LlamaInfrastructureError(f"{self.model} artifact size does not match pin")
             with artifact.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != K2_SHA256:
-                    raise LlamaInfrastructureError("M03 K2 artifact does not match its pinned hash")
+                if hashlib.file_digest(stream, "sha256").hexdigest() != pinned_hash:
+                    raise LlamaInfrastructureError(f"{self.model} artifact hash does not match pin")
             if _pressure() != 1:
-                raise LlamaInfrastructureError("M03 requires normal memory pressure before loading")
+                raise LlamaInfrastructureError("inference load requires normal memory pressure")
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 self.port = sock.getsockname()[1]
             directory = Path(self.resources.enter_context(
-                tempfile.TemporaryDirectory(prefix="self-healing-ci-k2-")
+                tempfile.TemporaryDirectory(prefix="self-healing-ci-llama-")
             ))
             self.key = secrets.token_urlsafe(32)
             key_file = directory / "session-key"
             key_file.touch(mode=0o600, exist_ok=False)
             key_file.write_text(self.key + "\n", encoding="ascii")
             workspace_options = (
-                ["--no-kv-offload", "--no-repack", "--cache-ram", "0", "--ctx-checkpoints", "0",
+                ["--no-repack", "--cache-ram", "0", "--ctx-checkpoints", "0",
                  "--no-cache-idle-slots", "--no-slots"]
                 if self.workspace_profile else []
             )
+            if self.workspace_profile and not (self.workspace_device_kv and self.gpu_layers):
+                workspace_options.append("--no-kv-offload")
             if self.workspace_profile and self.gpu_layers == 0:
                 workspace_options.extend(["--device", "none"])
             self.process = subprocess.Popen(
@@ -127,20 +134,21 @@ class K2RepairSession:
                     "--batch-size", "128" if self.workspace_profile else "512",
                     "--ubatch-size", "32" if self.workspace_profile else "64", "--no-warmup",
                     "--no-context-shift", "--flash-attn", "on", "--cache-type-k", "f16",
-                    "--cache-type-v", "f16", "--reasoning-format", "deepseek",
-                    "--reasoning-budget", "256" if self.workspace_profile else "1024",
+                    "--cache-type-v", "f16", "--reasoning-format", self.reasoning_format,
+                    "--reasoning-budget", str(self.reasoning_budget),
                     *workspace_options,
                 ],
                 env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
         except (OSError, subprocess.SubprocessError, ValueError):
-            raise LlamaInfrastructureError("M03 could not initialize the pinned local K2") from None
-        self.metadata.update(runtime_build=LLAMA_BUILD, artifact_sha256=K2_SHA256, reaped=False)
+            raise LlamaInfrastructureError(f"could not initialize pinned {self.model}") from None
+        self.metadata.update(runtime_build=LLAMA_BUILD, artifact_sha256=pinned_hash, reaped=False)
         if self.workspace_profile:
             self.metadata.update(
                 prompt_cache_mib=0, context_checkpoints=0, session_prefix_reuse=True,
-                reasoning_budget=256,
+                reasoning_budget=self.reasoning_budget,
+                device_kv=bool(self.workspace_device_kv and self.gpu_layers),
                 batch_size=128, microbatch_size=32, offloaded_layers=self.gpu_layers,
                 memory_pressure_samples={"normal": 0, "warning": 0, "critical": 0},
             )
@@ -154,7 +162,10 @@ class K2RepairSession:
             if _ready(self.port, self.key):
                 return
             self.stop.wait(0.25)
-        raise LlamaInfrastructureError(self.interruption or "M03 local K2 did not become ready")
+        status = self.process.poll()
+        reason = (f"{self.model} exited during startup (status {status})" if status is not None
+                  else f"{self.model} did not become ready")
+        raise LlamaInfrastructureError(self.interruption or reason)
 
     def _watch(self) -> None:
         warnings = 0
@@ -189,10 +200,57 @@ class K2RepairSession:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.metadata["interruption"] = "cleanup_unconfirmed"
-                raise LlamaInfrastructureError("M03 local K2 cleanup unconfirmed") from None
+                raise LlamaInfrastructureError("local inference cleanup unconfirmed") from None
         if self.monitor is not None and self.monitor.ident is not None:
             self.monitor.join(timeout=3)
         self.metadata.update(reaped=True, interruption=self.interruption)
+
+    def investigate(self, request: dict, remaining: float) -> tuple[str, float]:
+        deadline = time.monotonic() + remaining
+        if remaining < 1:
+            raise LlamaInfrastructureError("investigation deadline reached")
+        if self.process is None:
+            self._start()
+        timeout = min(300 if self.workspace_profile else 180, deadline - time.monotonic())
+        if self.stop.is_set() or self.process.poll() is not None or timeout < 1:
+            raise LlamaInfrastructureError(self.interruption or "investigation deadline reached")
+        if self.workspace_profile:
+            # This server and its only slot are owned by one authenticated repair session.
+            request = {**request, "cache_prompt": True, "id_slot": 0, "n_cache_reuse": 0}
+        template_effort = request.get("chat_template_kwargs", {}).get("reasoning_effort", "low")
+        self.metadata["requests"].append({
+            "effort": request.get("reasoning_effort", template_effort),
+            "max_tokens": request["max_tokens"], "deadline_seconds": timeout,
+        })
+        reply = LlamaCppBackend(
+            port=self.port, api_key=self.key, model=self.model,
+            timeout_seconds=timeout, max_tokens=request["max_tokens"],
+        ).request(json.dumps(request, ensure_ascii=False), timeout)
+        if self.stop.is_set() or self.process.poll() is not None:
+            raise LlamaInfrastructureError(self.interruption or f"local {self.model} exited")
+        return reply
+
+
+class K2RepairSession(_PinnedLlamaSession):
+    """Historical K2 repair and workspace baseline."""
+
+    model = K2_MODEL
+    reasoning_format = "deepseek"
+
+    def __init__(
+        self, resources: ExitStack, server: Path, artifact: Path, context: int = K2_CONTEXT,
+        *, function_body: bool = False, workspace_profile: bool = False, gpu_layers: int = 0,
+    ) -> None:
+        if type(context) is not int or context not in K2_CONTEXTS:
+            raise ValueError("M03 requires a previously verified K2 context")
+        super().__init__(
+            resources, server, artifact, context, workspace_profile=workspace_profile,
+            gpu_layers=gpu_layers, reasoning_budget=256 if workspace_profile else 1024,
+        )
+        self.function_body = function_body
+
+    def _artifact_pin(self) -> tuple[int, str]:
+        return K2_BYTES, K2_SHA256
 
     def repair(self, evidence: FailureEvidence, sources: dict[str, str], feedback: str = ""):
         if self.process is None:
@@ -214,25 +272,46 @@ class K2RepairSession:
         return response
 
     def investigate(self, request: dict, remaining: float) -> tuple[str, float]:
-        deadline = time.monotonic() + remaining
-        if remaining < 1:
-            raise LlamaInfrastructureError("investigation deadline reached")
-        if self.process is None:
-            self._start()
-        timeout = min(300 if self.workspace_profile else 180, deadline - time.monotonic())
-        if self.stop.is_set() or self.process.poll() is not None or timeout < 1:
-            raise LlamaInfrastructureError(self.interruption or "investigation deadline reached")
         if self.workspace_profile:
-            # This server and its only slot are owned by one authenticated repair session.
-            request = {**request, "cache_prompt": True, "id_slot": 0, "n_cache_reuse": 0}
-        self.metadata["requests"].append({
-            "effort": request.get("chat_template_kwargs", {}).get("reasoning_effort", "low"),
-            "max_tokens": request["max_tokens"], "deadline_seconds": timeout,
-        })
-        reply = LlamaCppBackend(
-            port=self.port, api_key=self.key, model=self.model,
-            timeout_seconds=timeout, max_tokens=request["max_tokens"],
-        ).request(json.dumps(request, ensure_ascii=False), timeout)
-        if self.stop.is_set() or self.process.poll() is not None:
-            raise LlamaInfrastructureError(self.interruption or "local K2 exited")
-        return reply
+            request = {
+                "reasoning_format": self.reasoning_format,
+                "chat_template_kwargs": {"reasoning_effort": "low"},
+                "max_tokens": 1250, "temperature": 0.2, "seed": 208, **request,
+            }
+        return super().investigate(request, remaining)
+
+
+class GPTOSSWorkspaceSession(_PinnedLlamaSession):
+    """Use llama.cpp's Harmony template and final-channel JSON parser."""
+
+    model = GPT_OSS_MODEL
+    reasoning_format = "auto"
+    workspace_device_kv = True
+
+    def __init__(
+        self, resources: ExitStack, server: Path, artifact: Path,
+        *, gpu_layers: int = MAX_WORKSPACE_GPU_LAYERS, reasoning_effort: str = "medium",
+    ) -> None:
+        if reasoning_effort not in ("low", "medium", "high"):
+            raise ValueError("GPT-OSS reasoning effort must be low, medium, or high")
+        super().__init__(
+            resources, server, artifact, 8192, workspace_profile=True,
+            gpu_layers=gpu_layers, reasoning_budget=-1,
+        )
+        self.effort = reasoning_effort
+        self.metadata["artifact_revision"] = GPT_OSS_REVISION
+
+    def _artifact_pin(self) -> tuple[int, str]:
+        return GPT_OSS_BYTES, GPT_OSS_SHA256
+
+    def investigate(self, request: dict, remaining: float) -> tuple[str, float]:
+        messages = [
+            {"role": "developer", "content": item["content"]} if item["role"] == "system" else
+            {**item, "content": item["content"].replace("<|", r"\u003c|")}
+            for item in request["messages"]
+        ]
+        return super().investigate({
+            **request, "messages": messages, "reasoning_effort": self.effort,
+            "reasoning_format": self.reasoning_format,
+            "max_tokens": 4096, "temperature": 1.0, "top_p": 1.0, "seed": 208,
+        }, remaining)

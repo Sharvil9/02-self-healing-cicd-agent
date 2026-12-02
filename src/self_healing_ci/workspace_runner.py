@@ -17,7 +17,8 @@ from .contracts import PatchCandidate
 from .engineering_session import EXECUTION_WALL_SECONDS
 from .github_checkpoint import _private_parent
 from .isolation import SandboxSpec, ValidationRequest, ValidationResult
-from .k2_runtime import K2RepairSession
+from .k2_runtime import GPTOSSWorkspaceSession, K2RepairSession
+from .llama_model import GPT_OSS_MODEL, K2_MODEL
 from .model import ModelError, _load_json
 from .repair import CI_PYTEST, VALIDATION_CONTROL_SECONDS
 from .repository_context import RepositoryContext
@@ -134,6 +135,7 @@ def run_workspace(
     oracle_path: Path | None, roots: tuple[str, ...], allow_create: bool,
     allow_delete: bool, max_changed: int, turns: int, seconds: int,
     actions: int = 48, executions: int = 8, gpu_layers: int = 0,
+    model: str = K2_MODEL, reasoning_effort: str = "medium",
 ) -> int:
     from .candidate_workspace import WorkspacePolicy
     from .engineering_session import EngineeringLimits, run_engineering
@@ -144,6 +146,8 @@ def run_workspace(
         roots=roots, allow_create=allow_create, allow_delete=allow_delete, max_changed=max_changed,
     )
     limits = EngineeringLimits(turns=turns, seconds=seconds, tools=actions, executions=executions)
+    if model not in (K2_MODEL, GPT_OSS_MODEL):
+        raise ValueError("unsupported local workspace model")
     original = read_snapshot(repository)
     history = LocalHistory(repository, original)
     verify_independent, oracle_sha = (
@@ -160,9 +164,14 @@ def run_workspace(
         runtime: dict = {}
         try:
             with _graceful_termination(), ExitStack() as resources:
-                session = K2RepairSession(
-                    resources, server, artifact, 4096, workspace_profile=True,
-                    gpu_layers=gpu_layers,
+                session = (
+                    GPTOSSWorkspaceSession(
+                        resources, server, artifact, gpu_layers=gpu_layers,
+                        reasoning_effort=reasoning_effort,
+                    ) if model == GPT_OSS_MODEL else K2RepairSession(
+                        resources, server, artifact, 4096, workspace_profile=True,
+                        gpu_layers=gpu_layers,
+                    )
                 )
                 runtime = session.metadata
                 report, final = run_engineering(

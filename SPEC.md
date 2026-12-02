@@ -367,10 +367,14 @@ evidence or changing the candidate cannot request another model turn.
 
 Inference and selected-test diagnostics leave time for the final tests
 and the oracle when configured. Diagnostics also leave execution slots
-for both checks. The workspace uses the established 4K K2 context and
-mapped CPU weights by default. The local runner can opt in to bounded
-partial GPU offload. Health, memory-pressure and termination guards
-apply to both profiles. The owned loopback server has one authenticated
+for both checks. The historical K2 workspace uses the established 4K context
+and mapped CPU weights by default. The local runner also supports the pinned
+GPT-OSS-20B MXFP4 artifact at 8K with bounded Metal layers and configurable
+Harmony effort. The controller validates the same action schema regardless
+of the backend. GPT-OSS uses the embedded Harmony template, keeps untrusted
+evidence inside the user message, and admits typed JSON from the final
+channel only. Shared health, memory-pressure and termination guards
+apply to both models. The owned loopback server has one authenticated
 slot and reuses only the matching token prefix in its existing KV storage.
 The workspace disables slot endpoints, idle-slot caching and
 context checkpoints. Reports record actual cached-token counts when

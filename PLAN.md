@@ -118,6 +118,33 @@ pinned runtime. This ends the K2 tuning cycle. The unseen case and V2.3
 remain gated. The focused suite passed 105 tests. A temporary Git
 fixture verified snapshot-scoped parent change detection.
 
+### V2.2 GPT-OSS model replacement evaluation
+
+The workspace dispatch interface now accepts a model backend without
+choosing its prompt format or generation budget. GPT-OSS uses the pinned
+llama.cpp b12823 build, the embedded Harmony template, configurable
+reasoning effort and final-channel JSON. The K2 adapter retains its
+historical settings. Four focused tests cover final-channel dispatch,
+Harmony delimiter escaping, checksum enforcement and memory cancellation.
+The targeted suite passed 79 tests.
+
+The ggml-org GPT-OSS-20B MXFP4 GGUF was fetched at revision
+`41e8a94d15d62070b36cf4553a0250717ecf46b8`. The local file matched the
+upstream length of 12,109,566,624 bytes and published SHA-256
+`27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901`.
+The intended profile was 8K context, medium effort and 24 Metal layers,
+within the existing execution and cleanup reserves.
+
+**Evaluation blocked before inference.** OrbStack timed out during
+frozen baseline reproduction, so the lazy model server never started.
+Docker information, version, pinned-image inspection and container-list
+requests also reached their control deadlines. OrbStack reported running
+and its Docker socket returned zero bytes to a direct ping. No candidate
+was produced, so there is no GPT-OSS repair, latency, memory or oracle
+result to compare with the K2 decision gate. The frozen checkout and
+oracle remain intact. Model selection, unseen acceptance and V2.3 remain
+gated.
+
 ## Version 2.1: model-directed investigation
 
 The `v1-prototype` tag preserves the accepted integrated prototype at

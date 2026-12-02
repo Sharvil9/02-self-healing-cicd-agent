@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Protocol
 
 from .candidate_workspace import CandidateWorkspace, WorkspacePolicy, workspace_diff
 from .ci_logs import pytest_failure_counts, pytest_pass_count
@@ -23,6 +24,13 @@ IndependentCheck = Callable[[dict[str, bytes], float], ValidationResult]
 EXECUTION_WALL_SECONDS = 20
 EXECUTION_RESERVE_SECONDS = VALIDATION_CONTROL_SECONDS + EXECUTION_WALL_SECONDS
 SESSION_TAIL_SECONDS = 15
+
+
+class EngineeringBackend(Protocol):
+    model: str
+
+    def investigate(self, request: dict, remaining: float) -> tuple[str, float]: ...
+
 
 _ARGS = {
     "tree": {}, "ci": {}, "read": {"path": str, "start": int, "count": int},
@@ -480,9 +488,7 @@ class EngineeringSession:
                     {"role": "system", "content": _GUIDE},
                     {"role": "user", "content": self._prompt()},
                 ],
-                "stream": False, "reasoning_format": "deepseek",
-                "chat_template_kwargs": {"reasoning_effort": "low"},
-                "max_tokens": 1250, "temperature": 0.2, "seed": 208, "timings_per_token": True,
+                "stream": False, "timings_per_token": True,
                 "response_format": {"type": "json_schema", "json_schema": {
                     "name": "engineering_actions", "schema": schema,
                 }},
@@ -593,7 +599,8 @@ DEFAULT_ENGINEERING_LIMITS = EngineeringLimits()
 
 
 def run_engineering(
-    original: dict[str, bytes], session, policy: WorkspacePolicy, validate: Validator,
+    original: dict[str, bytes], session: EngineeringBackend, policy: WorkspacePolicy,
+    validate: Validator,
     *, verify_independent: IndependentCheck | None = None,
     limits: EngineeringLimits = DEFAULT_ENGINEERING_LIMITS,
     expected_failed_count: int | None = None,

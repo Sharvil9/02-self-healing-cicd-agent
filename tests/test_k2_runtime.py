@@ -125,7 +125,11 @@ def test_prefix_reuse_is_scoped_to_one_workspace_slot(installed, monkeypatch):
         body, timeout = backend.request.call_args.args
         request = json.loads(body)
         if workspace:
-            assert request == original | {"cache_prompt": True, "id_slot": 0, "n_cache_reuse": 0}
+            assert request == original | {
+                "cache_prompt": True, "id_slot": 0, "n_cache_reuse": 0,
+                "reasoning_format": "deepseek", "chat_template_kwargs": {"reasoning_effort": "low"},
+                "temperature": 0.2, "seed": 208,
+            }
             assert session.metadata["session_prefix_reuse"] is True and timeout == 300
         else:
             assert request == original and timeout == 180

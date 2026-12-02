@@ -20,9 +20,11 @@ from .model import (
 
 MUSE_MODEL = "muse-glimmer-30b-q4-k-m"
 K2_MODEL = "k2-horizon-7b-q8-0"
+GPT_OSS_MODEL = "gpt-oss-20b-mxfp4"
 _RESPONSE_LIMITS = {
     MUSE_MODEL: MAX_RESPONSE_BYTES,
     K2_MODEL: 1_048_576,  # Allow K2's longer, still token-bounded reasoning envelope.
+    GPT_OSS_MODEL: 1_048_576,
 }
 RESPONSE_SCHEMA = {
     "type": "object",
@@ -250,6 +252,8 @@ class LlamaCppBackend:
         self, evidence: FailureEvidence, sources: dict[str, str], feedback: str = "", *,
         remaining_seconds: float | None = None,
     ) -> ModelResponse:
+        if self.model == GPT_OSS_MODEL:
+            raise ModelError("GPT-OSS uses the workspace action interface")
         if len(sources) > 100 or any(
             not isinstance(key, str) or not isinstance(value, str) for key, value in sources.items()
         ):

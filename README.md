@@ -377,11 +377,19 @@ Set the session limits with `--turns`, `--seconds`, `--actions` and
 `--executions`. The deadline reserves up to 112 seconds per final
 sandbox check, including Docker control time, and 15 seconds for session
 cleanup. Baseline reproduction and inference also need time within
-the session limit. The 4K workspace profile defaults to mapped CPU
-weights. An operator can select partial offload with `--gpu-layers`
-on the local runner. The owned server reuses a matching prompt prefix
+the session limit. The historical K2 profile uses 4K context and defaults
+to mapped CPU weights. An operator can select Metal layers using
+`--gpu-layers` on the local runner. The owned server reuses a matching prompt prefix
 inside its single authenticated session. Prompt cache persistence and
 context checkpoints stay disabled. The existing memory guard still applies.
+
+The local `engineer` command also accepts `--model gpt-oss-20b-mxfp4`.
+Supply a local GGUF with `--model-file` or place it in the project model
+cache under `gpt-oss-20b/gpt-oss-20b-MXFP4.gguf`. The runner checks the
+artifact against [the pinned ggml-org revision](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/tree/41e8a94d15d62070b36cf4553a0250717ecf46b8).
+This profile uses an 8K context and defaults to medium reasoning effort.
+Set `--reasoning-effort` to `low`, `medium`, or `high` to control Harmony
+reasoning. The same typed actions and verifier gates apply to both models.
 
 The existing GitHub commands accept the same workspace scope and budget.
 Use `--workspace-oracle` for GitHub publication and the autonomous worker.
