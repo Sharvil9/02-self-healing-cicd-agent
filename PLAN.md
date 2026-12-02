@@ -135,15 +135,28 @@ upstream length of 12,109,566,624 bytes and published SHA-256
 The intended profile was 8K context, medium effort and 24 Metal layers,
 within the existing execution and cleanup reserves.
 
-**Evaluation blocked before inference.** OrbStack timed out during
+**Initial attempt blocked before inference.** OrbStack timed out during
 frozen baseline reproduction, so the lazy model server never started.
 Docker information, version, pinned-image inspection and container-list
 requests also reached their control deadlines. OrbStack reported running
-and its Docker socket returned zero bytes to a direct ping. No candidate
-was produced, so there is no GPT-OSS repair, latency, memory or oracle
-result to compare with the K2 decision gate. The frozen checkout and
-oracle remain intact. Model selection, unseen acceptance and V2.3 remain
-gated.
+and its Docker socket returned zero bytes to a direct ping.
+
+**Resumed attempt blocked by host memory pressure.** OrbStack responded
+and the pinned image reproduced two failed and six passed protected
+tests with cleanup confirmed. The frozen checkout and oracle hashes
+matched the prior evidence. The same GPT-OSS profile reached its first
+inference request. After three consecutive warning samples, the
+watchdog stopped the server and the transport closed. Swap usage rose
+from 876 to 1,593 MiB and the owned server was reaped. The session
+ended after 24.5 seconds with zero completed responses, zero actions
+and candidate revision zero. Host pressure returned to normal after
+cleanup.
+
+Both GPT-OSS outcomes are infrastructure failures. The historical K2
+result remains a completed model attempt whose candidate failed
+protected verification. GPT-OSS repair correctness and generation
+latency remain unmeasured. The private reports and frozen inputs were
+preserved. Model selection, unseen acceptance and V2.3 remain gated.
 
 ## Version 2.1: model-directed investigation
 
