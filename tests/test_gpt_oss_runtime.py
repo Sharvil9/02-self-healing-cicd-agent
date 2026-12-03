@@ -91,7 +91,8 @@ def test_workspace_uses_harmony_and_dispatches_only_the_final_batch(
         assert request["model"] == MODEL
         assert [message["role"] for message in request["messages"]] == ["developer", "user"]
         assert request["reasoning_effort"] == "high" and request["reasoning_format"] == "auto"
-        assert request["max_tokens"] == context // 2
+        assert request["max_tokens"] == min(2304, context // 2)
+        assert request["reasoning_budget_tokens"] == 1400
         assert request["cache_prompt"] is True and request["id_slot"] == 0
         assert request["response_format"]["type"] == "json_schema"
         user_message = request["messages"][1]["content"]

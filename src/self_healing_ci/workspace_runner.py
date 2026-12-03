@@ -137,6 +137,7 @@ def run_workspace(
     actions: int = 48, executions: int = 8, gpu_layers: int = 0,
     model: str = K2_MODEL, reasoning_effort: str = "medium",
     gpt_oss_context: int = GPT_OSS_CONTEXT, gpt_oss_device_kv: bool = True,
+    direct_diagnostic: bool = False,
 ) -> int:
     from .candidate_workspace import WorkspacePolicy
     from .engineering_session import EngineeringLimits, run_engineering
@@ -149,6 +150,10 @@ def run_workspace(
     limits = EngineeringLimits(turns=turns, seconds=seconds, tools=actions, executions=executions)
     if model not in (K2_MODEL, GPT_OSS_MODEL):
         raise ValueError("unsupported local workspace model")
+    if direct_diagnostic and (
+        model != GPT_OSS_MODEL or oracle_path is None or gpt_oss_context != GPT_OSS_CONTEXT
+    ):
+        raise ValueError("direct diagnostic requires GPT-OSS at 8K and an independent oracle")
     original = read_snapshot(repository)
     history = LocalHistory(repository, original)
     verify_independent, oracle_sha = (
@@ -179,7 +184,7 @@ def run_workspace(
                 report, final = run_engineering(
                     original, session, policy, engineering_verifier(history.head),
                     verify_independent=verify_independent, limits=limits,
-                    commit_changes=history.changed_paths(),
+                    commit_changes=history.changed_paths(), direct=direct_diagnostic,
                 )
         except KeyboardInterrupt:
             report["outcome"] = "interrupted"

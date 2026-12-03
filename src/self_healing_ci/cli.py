@@ -62,6 +62,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                           help="GPT-OSS context (default: 8192)")
     engineer.add_argument("--kv-cache", choices=("host", "device"),
                           help="GPT-OSS KV cache location with GPU offload (default: device)")
+    engineer.add_argument("--direct-diagnostic", action="store_true",
+                          help="test direct repair with GPT-OSS at 8K and a private oracle")
     engineer.add_argument("--actions", type=int, default=48, help="maximum dispatched tool actions")
     engineer.add_argument("--executions", type=int, default=8, help="maximum isolated executions")
     engineer.add_argument(
@@ -164,6 +166,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--reasoning-effort requires the GPT-OSS workspace model")
         if not using_gpt_oss and (args.context_tokens is not None or args.kv_cache is not None):
             parser.error("--context-tokens and --kv-cache require the GPT-OSS workspace model")
+        if args.direct_diagnostic and (
+            not using_gpt_oss or args.oracle is None or args.context_tokens == 4096
+        ):
+            parser.error("--direct-diagnostic requires GPT-OSS at 8K and --oracle")
         default_artifact = DEFAULT_GPT_OSS_FILE if using_gpt_oss else DEFAULT_MODEL_FILE
         default_layers = MAX_WORKSPACE_GPU_LAYERS if using_gpt_oss else 0
         artifact = args.model_file or default_artifact
@@ -177,6 +183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             reasoning_effort=args.reasoning_effort or "medium",
             gpt_oss_context=args.context_tokens or GPT_OSS_CONTEXT,
             gpt_oss_device_kv=args.kv_cache != "host",
+            direct_diagnostic=args.direct_diagnostic,
         )
     workspace = None
     if args.command in {"repair-github", "publish-github", "auto-github"}:

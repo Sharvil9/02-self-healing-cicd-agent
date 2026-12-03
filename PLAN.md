@@ -198,6 +198,39 @@ The first [hosted CI run](https://github.com/Sharvil9/02-self-healing-cicd-agent
 passed locked sync, Ruff, pytest with 526 passing and 13 skipped, and
 wheel and source distribution builds.
 
+### Direct repair intelligence diagnostic
+
+The recovery trace's two rejected responses shared a combined note and
+action-count error. The trace omitted their response bodies and usage.
+Accepted replies requested oversized reads that the controller silently
+shortened. The action schema, guide and parser now declare consistent
+read and note bounds. The controller validates the complete batch
+before dispatch and records numeric telemetry for rejected responses.
+The pinned API provides aggregate generation and cache counts. It
+omits a separate reasoning-token count.
+
+At 11.1 generated tokens per second, the previous 4,096-token allowance
+could take about 369 seconds before prompt processing. The GPT-OSS
+adapter now allows up to 2,304 generated tokens, with a 1,400-token
+reasoning budget and a 360-second request ceiling. The 8K context,
+12 Metal layers, host KV placement and watchdog thresholds were kept.
+
+The separate direct diagnostic supplied 4,934 bytes of bounded evidence
+from all nine frozen Python files and reproduced pytest failures. Its
+controller accepts a single authorized edit, runs protected tests and
+permits one revision using red protected-test evidence. The independent
+oracle runs after green protected tests and stays outside model context.
+This mode records diagnostic evidence separately from autonomous repair.
+
+OrbStack reproduced the frozen baseline of two failed and six passed,
+with cleanup confirmed. The first inference request was interrupted
+by three consecutive host memory warnings. The session ended after
+41.5 seconds and the runtime was reaped. Sampled swap held at 1,465
+MiB, and the original checkout and oracle hashes matched. The model returned zero responses,
+so there was no candidate or independent result. The direct diagnostic
+was blocked by infrastructure, leaving repair intelligence unmeasured
+and the autonomous acceptance gate open.
+
 ## Version 2.1: model-directed investigation
 
 The `v1-prototype` tag preserves the accepted integrated prototype at

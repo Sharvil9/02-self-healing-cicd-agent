@@ -38,10 +38,12 @@ disposable copy only. It does not install target dependencies, run arbitrary
 model-selected commands, broaden the patch policy, create branches or pull
 requests, or make GitHub calls.
 
-## Project 02 runtime recovery preflight
+## Project 02 task preflight
 
-Before a runtime recovery or live model evaluation, verify the checkout,
-expected commit and working tree, GitHub authentication, OrbStack Docker
+Before relevant development, verification, runtime recovery or publication
+work, verify the checkout, expected commit and working tree. Check GitHub
+authentication when the task uses GitHub. For tasks that use live validation
+or inference, also check OrbStack Docker
 responsiveness, pinned validator image, cached GGUF identity, and pinned
 llama.cpp compatibility. Check available memory, current memory pressure,
 swap trend, free disk space and conflicting project-owned processes.

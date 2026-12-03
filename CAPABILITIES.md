@@ -27,7 +27,9 @@ These live demonstrations used an authorized private repository.
 - K2 provides historical V2.2 evaluation evidence. The pinned GPT-OSS-20B
   backend completed a guarded Harmony action smoke test with 8K context,
   12 Metal layers and a host KV cache. The frozen repair trial ended at an
-  inference deadline before a candidate was produced.
+  inference deadline before a candidate was produced. The subsequent
+  direct repair diagnostic stopped at the host memory watchdog during
+  its first request.
   V2.2 autonomous repair acceptance remains open, and V2.3 stays gated.
   [V2.2 evidence](PLAN.md#version-22-revisioned-engineering-workspace)
 

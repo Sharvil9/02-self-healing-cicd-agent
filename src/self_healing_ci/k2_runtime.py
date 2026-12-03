@@ -61,6 +61,7 @@ class _PinnedLlamaSession:
 
     model: str
     reasoning_format: str
+    workspace_request_seconds = 300
 
     def __init__(
         self, resources: ExitStack, server: Path, artifact: Path, context: int,
@@ -214,17 +215,21 @@ class _PinnedLlamaSession:
             raise LlamaInfrastructureError("investigation deadline reached")
         if self.process is None:
             self._start()
-        timeout = min(300 if self.workspace_profile else 180, deadline - time.monotonic())
+        ceiling = self.workspace_request_seconds if self.workspace_profile else 180
+        timeout = min(ceiling, deadline - time.monotonic())
         if self.stop.is_set() or self.process.poll() is not None or timeout < 1:
             raise LlamaInfrastructureError(self.interruption or "investigation deadline reached")
         if self.workspace_profile:
             # This server and its only slot are owned by one authenticated repair session.
             request = {**request, "cache_prompt": True, "id_slot": 0, "n_cache_reuse": 0}
         template_effort = request.get("chat_template_kwargs", {}).get("reasoning_effort", "low")
-        self.metadata["requests"].append({
+        request_record = {
             "effort": request.get("reasoning_effort", template_effort),
             "max_tokens": request["max_tokens"], "deadline_seconds": timeout,
-        })
+        }
+        if "reasoning_budget_tokens" in request:
+            request_record["reasoning_budget_tokens"] = request["reasoning_budget_tokens"]
+        self.metadata["requests"].append(request_record)
         try:
             reply = LlamaCppBackend(
                 port=self.port, api_key=self.key, model=self.model,
@@ -294,6 +299,7 @@ class GPTOSSWorkspaceSession(_PinnedLlamaSession):
 
     model = GPT_OSS_MODEL
     reasoning_format = "auto"
+    workspace_request_seconds = 360
 
     def __init__(
         self, resources: ExitStack, server: Path, artifact: Path,
@@ -322,8 +328,9 @@ class GPTOSSWorkspaceSession(_PinnedLlamaSession):
             {**item, "content": item["content"].replace("<|", r"\u003c|")}
             for item in request["messages"]
         ]
+        max_tokens = min(2304, self.context // 2)
         return super().investigate({
             **request, "messages": messages, "reasoning_effort": self.effort,
-            "reasoning_format": self.reasoning_format,
-            "max_tokens": self.context // 2, "temperature": 1.0, "top_p": 1.0, "seed": 208,
+            "reasoning_format": self.reasoning_format, "reasoning_budget_tokens": 1400,
+            "max_tokens": max_tokens, "temperature": 1.0, "top_p": 1.0, "seed": 208,
         }, remaining)

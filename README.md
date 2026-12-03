@@ -395,6 +395,12 @@ The recovery profile uses `--context-tokens 8192 --reasoning-effort medium
 --gpu-layers 12 --kv-cache host`. It completed a guarded Harmony smoke
 test. The same typed actions and verifier gates apply to both models.
 
+Use `--direct-diagnostic` with GPT-OSS at 8K and an approved private
+oracle to assess repair reasoning on a small Python snapshot. The model
+proposes one authorized edit and can revise it once after red protected
+tests. The controller owns both verification gates. The report labels
+this mode as a diagnostic.
+
 The existing GitHub commands accept the same workspace scope and budget.
 Use `--workspace-oracle` for GitHub publication and the autonomous worker.
 A durable queue binds its workspace and oracle to the approved profile.

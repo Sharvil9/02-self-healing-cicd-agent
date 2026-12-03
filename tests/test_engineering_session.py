@@ -50,7 +50,7 @@ def change(path, expected, replacement):
 
 def test_live_revision_drives_read_diagnostic_and_final_verification():
     session = model(
-        [event("read", path=SRC, start=0, count=40)],
+        [event("read", path=SRC, start=1, count=40)],
         [event("edit", revision=0, changes=[change(SRC, "x + 1", "x + 2")]),
          event("read", path=SRC, start=1, count=40), event("diagnose", path=TEST)],
         [event("edit", revision=1, changes=[change(SRC, "x + 2", "x")]),
@@ -221,3 +221,59 @@ def test_cached_red_can_be_followed_by_revision_and_fresh_verification_in_the_sa
     assert report["trace"][1]["events"][0]["verification_reused"]
     assert validate.call_count == 3
     oracle.assert_called_once()
+
+
+def test_out_of_bounds_read_rejects_whole_batch_and_records_numeric_telemetry():
+    reply = json.loads(payload(
+        event("read", path=SRC, start=1, count=200),
+        event("edit", revision=0, changes=[change(SRC, "x + 1", "x")]),
+    ))
+    reply["choices"][0]["message"]["reasoning_content"] = "private reasoning"
+    reply["timings"] = {"predicted_n": 42, "cache_n": 0}
+    backend = model()
+    backend.investigate.side_effect = [(json.dumps(reply), 0.1)]
+    validate = Mock(return_value=RED)
+    report, final = run_engineering(
+        SOURCES, backend, WorkspacePolicy(), validate, limits=EngineeringLimits(turns=1),
+    )
+    row = report["trace"][0]
+    assert "read argument count" in row["error"] and row["events"] == []
+    assert row["timings"]["predicted_n"] == 42 and row["reasoning_bytes"] == 17
+    assert "private reasoning" not in str(report)
+    assert final is None and report["revision"] == 0
+    validate.assert_called_once()
+
+
+def test_direct_diagnostic_revises_only_after_protected_failure():
+    backend = model(
+        [event("edit", revision=0, changes=[change(SRC, "x + 1", "x + 2")])],
+        [event("edit", revision=1, changes=[change(SRC, "x + 2", "x")])],
+    )
+    oracle = Mock(return_value=GREEN)
+    validate = Mock(side_effect=[RED, RED, GREEN])
+    report, final = run_engineering(
+        SOURCES, backend, WorkspacePolicy(), validate, verify_independent=oracle, direct=True,
+    )
+    assert report["mode"] == "direct_diagnostic" and report["outcome"] == "verified"
+    assert final[SRC] == b"def convert(x):\n    return x\n"
+    first, second = (json.loads(call.args[0]["messages"][1]["content"])
+                     for call in backend.investigate.call_args_list)
+    assert first["revision"] == 0 and second["revision"] == 1
+    assert "x + 2" in second["python_files"][SRC]
+    assert second["protected_pytest_failure"]["failed_nodes"] == [TEST + "::test_units"]
+    assert all(turn["events"][-1]["source"] == "controller" for turn in report["trace"])
+    assert validate.call_count == 3
+    oracle.assert_called_once()
+
+
+def test_direct_diagnostic_rejects_unauthorized_edit_without_retry():
+    backend = model([event("edit", revision=0, changes=[change(TEST, "# protected", "# ignore")])])
+    oracle = Mock()
+    validate = Mock(return_value=RED)
+    report, final = run_engineering(
+        SOURCES, backend, WorkspacePolicy(), validate, verify_independent=oracle, direct=True,
+    )
+    assert report["outcome"] == "rejected" and report["revision"] == 0 and final is None
+    backend.investigate.assert_called_once()
+    validate.assert_called_once()
+    oracle.assert_not_called()
